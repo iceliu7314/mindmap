@@ -70,7 +70,21 @@
             "side": { ".validate": "newData.val() === 'l' || newData.val() === 'r'" },
             "color": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 8" },
             "collapsed": { ".validate": "newData.isBoolean()" },
+            "pos": {
+              ".validate": "newData.hasChildren(['x', 'y', 'a'])",
+              "x": { ".validate": "newData.isNumber() && newData.val() > -100000 && newData.val() < 100000" },
+              "y": { ".validate": "newData.isNumber() && newData.val() > -100000 && newData.val() < 100000" },
+              "a": { ".validate": "newData.val() === 'l' || newData.val() === 'c' || newData.val() === 'r'" },
+              "$other": { ".validate": false }
+            },
             "$other": { ".validate": false }
+          }
+        },
+
+        "settings": {
+          "$key": {
+            ".write": "auth != null && root.child('maps/' + $mapId + '/members/' + auth.uid).exists()",
+            ".validate": "($key === 'layout' && (newData.val() === 'both' || newData.val() === 'right' || newData.val() === 'left' || newData.val() === 'down')) || ($key === 'mode' && (newData.val() === 'auto' || newData.val() === 'free')) || ($key === 'snap' && newData.isBoolean())"
           }
         },
 
