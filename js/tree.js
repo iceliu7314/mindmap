@@ -1,5 +1,5 @@
 // 純函式：把節點資料整理成樹，並計算位置。
-const GAP_X = 56, GAP_Y = 14;
+export const GRID = 28, GAP_X = 56, GAP_Y = 14;
 
 export function buildTree(nodes) {
   const parent = new Map(), children = new Map();
@@ -63,29 +63,76 @@ export function visibleIds(nodes, tree) {
   return out;
 }
 
-// size(id) → {w,h}；回傳各節點左上角座標，中心主題的中點為 (0,0)
-export function layout(nodes, tree, size) {
-  const pos = new Map(), heights = new Map();
-  const kids = (id) => (nodes[id].collapsed ? [] : tree.children.get(id));
-  const block = (list) => list.reduce((s, id) => s + measure(id), 0) + GAP_Y * Math.max(0, list.length - 1);
-  function measure(id) {
-    if (!heights.has(id)) heights.set(id, Math.max(size(id).h, block(kids(id))));
-    return heights.get(id);
+// 自動排列：同一層對齊成欄（向下生長時對齊成列）。
+// size(id) → {w,h}；回傳各節點左上角座標，中心主題的中點為 (0,0)。
+// expand 為 true 時連收合的分支也一起計算。
+export function autoLayout(nodes, tree, size, kind, expand = false) {
+  const pos = new Map();
+  const vertical = kind === "down";
+  const gap = vertical ? 24 : GAP_Y;
+  const main = (id) => (vertical ? size(id).h : size(id).w);
+  const cross = (id) => (vertical ? size(id).w : size(id).h);
+  const kids = (id) => (nodes[id].collapsed && !expand ? [] : tree.children.get(id));
+
+  function arrange(list, sign) {
+    const spans = new Map(), extent = [];
+    const block = (l) => l.reduce((s, id) => s + spans.get(id), 0) + gap * Math.max(0, l.length - 1);
+    const measure = (id, level) => {
+      extent[level] = Math.max(extent[level] || 0, main(id));
+      kids(id).forEach((k) => measure(k, level + 1));
+      spans.set(id, Math.max(cross(id), block(kids(id))));
+    };
+    list.forEach((id) => measure(id, 0));
+    const place = (l, edge, center, level) => {
+      let c = center - block(l) / 2;
+      for (const id of l) {
+        const { w, h } = size(id), mid = c + spans.get(id) / 2;
+        pos.set(id, vertical
+          ? { x: mid - w / 2, y: edge, w, h }
+          : { x: sign > 0 ? edge : -edge - w, y: mid - h / 2, w, h });
+        place(kids(id), edge + extent[level] + GAP_X, mid, level + 1);
+        c += spans.get(id) + gap;
+      }
+    };
+    place(list, main("root") / 2 + GAP_X, 0, 0);
   }
-  function place(list, edge, centerY, dir) {
-    let y = centerY - block(list) / 2;
-    for (const id of list) {
-      const { w, h } = size(id), full = measure(id), cy = y + full / 2;
-      const x = dir > 0 ? edge : edge - w;
-      pos.set(id, { x, y: cy - h / 2, w, h });
-      place(kids(id), dir > 0 ? x + w + GAP_X : x - GAP_X, cy, dir);
-      y += full + GAP_Y;
-    }
-  }
-  const r = size("root");
+
+  const r = size("root"), top = tree.children.get("root");
   pos.set("root", { x: -r.w / 2, y: -r.h / 2, w: r.w, h: r.h });
-  const top = tree.children.get("root");
-  place(top.filter((id) => nodes[id].side !== "l"), r.w / 2 + GAP_X, 0, 1);
-  place(top.filter((id) => nodes[id].side === "l"), -r.w / 2 - GAP_X, 0, -1);
+  if (kind === "both") {
+    arrange(top.filter((id) => nodes[id].side !== "l"), 1);
+    arrange(top.filter((id) => nodes[id].side === "l"), -1);
+  } else arrange(top, kind === "left" ? -1 : 1);
   return pos;
+}
+
+// 自由位置以「相對父節點」記錄，搬動父節點時整個分支會跟著走。
+// a 是對齊點：l = 自己的左緣對父節點右緣、r = 自己的右緣對父節點左緣、c = 中線對中線。
+// 這樣文字變長時會往外長，不會壓到父節點。
+export function toOffset(from, p, kind) {
+  const y = p.y + p.h / 2 - from.y - from.h / 2;
+  const dx = p.x + p.w / 2 - from.x - from.w / 2;
+  if (kind === "down") return { a: "c", x: dx, y };
+  return dx >= 0 ? { a: "l", x: p.x - from.x - from.w, y } : { a: "r", x: p.x + p.w - from.x, y };
+}
+export function fromOffset(from, o, { w, h }) {
+  const y = from.y + from.h / 2 + o.y - h / 2;
+  const x = o.a === "l" ? from.x + from.w + o.x
+    : o.a === "r" ? from.x + o.x - w
+      : from.x + from.w / 2 + o.x - w / 2;
+  return { x, y, w, h };
+}
+
+// 兩個方塊之間的連線
+export function linkPath(from, p, vertical) {
+  const apartX = p.x >= from.x + from.w || p.x + p.w <= from.x;
+  const apartY = p.y >= from.y + from.h || p.y + p.h <= from.y;
+  if (apartY && (vertical || !apartX)) {
+    const down = p.y > from.y, x1 = from.x + from.w / 2, x2 = p.x + p.w / 2;
+    const y1 = down ? from.y + from.h : from.y, y2 = down ? p.y : p.y + p.h, mid = (y1 + y2) / 2;
+    return `M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}`;
+  }
+  const right = p.x + p.w / 2 >= from.x + from.w / 2, y1 = from.y + from.h / 2, y2 = p.y + p.h / 2;
+  const x1 = right ? from.x + from.w : from.x, x2 = right ? p.x : p.x + p.w, mid = (x1 + x2) / 2;
+  return `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
 }

@@ -129,10 +129,12 @@ export function createStore(backend, user) {
       });
 
       return {
-        // patch 的鍵是「節點 id」或「節點 id/欄位」
+        // patch 的鍵是「節點 id」、「節點 id/欄位」或「@設定名稱」
         patchNodes(patch) {
           const paths = { [`${base}/meta/updatedAt`]: backend.now() };
-          for (const [k, v] of Object.entries(patch)) paths[`${base}/nodes/${k}`] = v;
+          for (const [k, v] of Object.entries(patch)) {
+            paths[k[0] === "@" ? `${base}/settings/${k.slice(1)}` : `${base}/nodes/${k}`] = v;
+          }
           return write(paths);
         },
         setTitle: (title) => write({

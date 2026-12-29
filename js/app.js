@@ -99,7 +99,8 @@ function route() {
 }
 
 async function start() {
-  const demo = !firebaseConfig.apiKey;
+  // 網址加上 ?demo 可在不碰正式資料的情況下試用
+  const demo = !firebaseConfig.apiKey || new URLSearchParams(location.search).has("demo");
   const { createBackend } = await import(demo ? "./backend-demo.js" : "./backend-firebase.js");
   backend = await createBackend(firebaseConfig);
   document.getElementById("demo").hidden = !demo;

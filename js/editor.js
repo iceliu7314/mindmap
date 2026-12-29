@@ -1,14 +1,20 @@
-import { buildTree, colorOf, layout, sideOf, subtree, visibleIds } from "./tree.js";
+import {
+  GAP_X, GAP_Y, GRID, autoLayout, buildTree, colorOf, fromOffset, linkPath, sideOf, subtree, toOffset, visibleIds,
+} from "./tree.js";
 import { isDenied, newId, showCode } from "./store.js";
 import { avatar, confirmDialog, copy, el, openDialog, toast, userColor } from "./ui.js";
 
 const SVG = "http://www.w3.org/2000/svg";
+const LAYOUTS = { both: "左右展開", right: "全部向右", left: "全部向左", down: "全部向下" };
+const PANEL_KEY = "mindmap-panel";
 const COLOR_NAMES = ["青綠", "珊瑚", "靛藍", "琥珀", "紫", "橄欖", "玫紅", "天藍"];
 
 export function openEditor(root, store, mapId, goHome) {
   let map = null, nodes = {}, tree = null, pos = new Map();
   let selected = "root", editing = null, wantEdit = null, fitted = false, closed = false;
-  let undoStack = [], redoStack = [];
+  let undoStack = [], redoStack = [], wantFit = false, drag = null;
+  let multi = new Set(), selectMode = false; // multi 只在選取兩個以上時使用，selected 一定在其中
+  let settings = { layout: "both", mode: "auto", snap: true };
   const view = { x: 0, y: 0, k: 1 };
   const elements = new Map(), sizes = new Map(), links = new Map();
   const me = store.user.uid;
@@ -27,17 +33,38 @@ export function openEditor(root, store, mapId, goHome) {
   const childBtn = btn("＋子節點", "新增子節點 (Tab)", () => addChild());
   const siblingBtn = btn("＋同層", "新增同層節點 (Enter)", () => addSibling());
   const deleteBtn = btn("刪除", "刪除節點 (Delete)", () => remove());
+  const selectBtn = btn("框選", "框選多個節點 (Shift+拖曳空白處)", () => setSelectMode(!selectMode), "select-mode");
   const swatches = el("div", { class: "swatches", role: "group", "aria-label": "分支顏色" },
-    ...COLOR_NAMES.map((n, i) => btn("", n, () => commit({ [`${selected}/color`]: i }), `swatch c${i}`)));
+    ...COLOR_NAMES.map((n, i) => btn("", n, () => {
+      const ids = group();
+      if (ids.length) commit(Object.fromEntries(ids.map((id) => [`${id}/color`, i])));
+    }, `swatch c${i}`)));
+
+  const layoutBtns = Object.entries(LAYOUTS).map(([k, name]) =>
+    el("button", { "data-k": k, onclick: () => setLayout(k) }, layoutIcon(k), el("span", {}, name)));
+  const modeBtns = [["auto", "自動格線"], ["free", "自由拖動"]].map(([k, name]) =>
+    el("button", { "data-k": k, onclick: () => setMode(k) }, name));
+  const snapBox = el("input", { type: "checkbox", onchange: () => commit({ "@snap": snapBox.checked }) });
+  const snapRow = el("label", {}, snapBox, "拖動時對齊格線");
+  const tidyBtn = el("button", { onclick: () => setLayout(settings.layout) }, "重新整齊排列");
+  const modeHint = el("p", {});
+  const panel = el("details", { class: "panel", ontoggle: () => localStorage.setItem(PANEL_KEY, panel.open ? "1" : "0") },
+    el("summary", {}, "版面設定"),
+    el("h3", {}, "分布方式"),
+    el("div", { class: "layouts", role: "group", "aria-label": "分布方式" }, ...layoutBtns),
+    el("h3", {}, "節點擺放"),
+    el("div", { class: "modes", role: "group", "aria-label": "節點擺放" }, ...modeBtns),
+    modeHint, snapRow, tidyBtn);
+  panel.open = (localStorage.getItem(PANEL_KEY) ?? (innerWidth > 900 ? "1" : "0")) === "1";
 
   root.replaceChildren(el("div", { class: "editor" },
     el("header", { class: "topbar" },
       btn("←", "回到我的心智圖", () => goHome(), "quiet"),
       titleInput, statusText, people,
       btn("邀請", "邀請他人一起編輯", showInvite, "primary")),
-    canvas,
+    canvas, panel,
     el("div", { class: "toolbar", role: "toolbar", "aria-label": "編輯工具" },
-      childBtn, siblingBtn,
+      selectBtn, childBtn, siblingBtn,
       btn("編輯", "編輯文字 (F2 或連按兩下)", () => startEdit(selected)),
       deleteBtn, swatches, undoBtn, redoBtn),
     el("div", { class: "zoom" },
@@ -51,6 +78,12 @@ export function openEditor(root, store, mapId, goHome) {
     onMap(next) {
       map = next;
       nodes = {};
+      const s = map.settings || {};
+      settings = {
+        layout: LAYOUTS[s.layout] ? s.layout : "both",
+        mode: s.mode === "free" ? "free" : "auto",
+        snap: s.snap !== false,
+      };
       for (const [id, n] of Object.entries(map.nodes || {})) {
         if (typeof n.text === "string" && typeof n.parent === "string") nodes[id] = n;
       }
@@ -62,11 +95,19 @@ export function openEditor(root, store, mapId, goHome) {
         editing = null;
         toast("這個節點已被其他人刪除。");
       }
+      if (multi.size) {
+        const shown = new Set(visibleIds(nodes, tree));
+        multi = new Set([...multi].filter((id) => shown.has(id)));
+        if (multi.size && !multi.has(selected)) selected = [...multi][0];
+        if (multi.size < 2) multi = new Set();
+      }
       if (!nodes[selected]) select(nodes[oldParent] ? oldParent : "root");
       revealSelected();
       render();
       renderHeader();
+      renderPanel();
       if (!fitted) { fitted = true; fit(); canvas.focus(); }
+      else if (wantFit) { wantFit = false; fit(); }
       if (wantEdit && nodes[wantEdit]) {
         const id = wantEdit;
         wantEdit = null;
@@ -94,6 +135,7 @@ export function openEditor(root, store, mapId, goHome) {
 
   // ── 修改與復原 ─────────────────────────────────────────
   const inverse = (patch) => Object.fromEntries(Object.keys(patch).map((k) => {
+    if (k[0] === "@") return [k, map.settings?.[k.slice(1)] ?? null];
     const [id, field] = k.split("/");
     return [k, (field ? nodes[id]?.[field] : nodes[id]) ?? null];
   }));
@@ -126,6 +168,7 @@ export function openEditor(root, store, mapId, goHome) {
     if (parent === "root") node.side = side;
     const patch = { [id]: node };
     if (nodes[parent].collapsed) patch[`${parent}/collapsed`] = null;
+    if (settings.mode === "free") node.pos = freeSpot(parent);
     wantEdit = id;
     commit(patch);
   }
@@ -141,22 +184,24 @@ export function openEditor(root, store, mapId, goHome) {
     if (!nodes[selected]) return;
     if (selected === "root") return addChild();
     const parent = tree.parent.get(selected);
-    add(parent, orderNear(parent, selected, true), sideOf(nodes, tree, selected));
+    add(parent, ordersNear(parent, selected, true)[0], sideOf(nodes, tree, selected));
   }
-  function orderNear(parent, target, after, moving) {
-    const list = tree.children.get(parent).filter((k) => k !== moving
-      && (parent !== "root" || sideOf(nodes, tree, k) === sideOf(nodes, tree, target)));
+  // 在 target 前或後插入 moving 這些節點（未給則一個新節點）所需的順序值
+  function ordersNear(parent, target, after, moving = []) {
+    const list = tree.children.get(parent).filter((k) => !moving.includes(k)
+      && (parent !== "root" || settings.layout !== "both" || sideOf(nodes, tree, k) === sideOf(nodes, tree, target)));
     const i = list.indexOf(target);
     const a = nodes[list[after ? i : i - 1]]?.order, b = nodes[list[after ? i + 1 : i]]?.order;
-    if (a == null) return b - 1;
-    return b == null ? a + 1 : (a + b) / 2;
+    const n = Math.max(1, moving.length);
+    return Array.from({ length: n }, (_, j) => (a == null ? b - n + j : b == null ? a + 1 + j : a + (b - a) * (j + 1) / (n + 1)));
   }
   function remove() {
     if (editing) finishEdit(true);
-    if (selected === "root" || !nodes[selected]) return;
-    const ids = subtree(tree, selected);
-    const parent = tree.parent.get(selected), list = tree.children.get(parent), i = list.indexOf(selected);
-    const next = list[i + 1] ?? list[i - 1] ?? parent;
+    const picked = tops(group());
+    if (!picked.length) return;
+    const ids = picked.flatMap((id) => subtree(tree, id));
+    const parent = tree.parent.get(picked[0]), list = tree.children.get(parent), i = list.indexOf(picked[0]);
+    const next = picked.length > 1 ? parent : list[i + 1] ?? list[i - 1] ?? parent;
     select(next);
     commit(Object.fromEntries(ids.map((id) => [id, null])));
     if (ids.length > 1) toast(`已刪除 ${ids.length} 個節點，可按「復原」找回。`);
@@ -167,9 +212,141 @@ export function openEditor(root, store, mapId, goHome) {
     commit({ [`${id}/collapsed`]: nodes[id].collapsed ? null : true });
   }
 
+  // ── 版面設定 ───────────────────────────────────────────
+  const sizeOf = (id) => sizes.get(id) || { w: 80, h: 36 };
+  // 自動排列下每個節點相對父節點的位置；收合而看不到的節點用展開後的排法推算
+  function autoOffsets(kind) {
+    const shown = autoLayout(nodes, tree, sizeOf, kind), full = autoLayout(nodes, tree, sizeOf, kind, true);
+    return (id) => {
+      const p = tree.parent.get(id), from = shown.has(id) ? shown : full;
+      return toOffset(from.get(p), from.get(id), kind);
+    };
+  }
+  const round = (o) => ({ a: o.a, x: Math.round(o.x), y: Math.round(o.y) });
+  function computePositions(expand = false) {
+    if (settings.mode === "auto") return autoLayout(nodes, tree, sizeOf, settings.layout, expand);
+    const auto = autoOffsets(settings.layout), out = new Map(), r = sizeOf("root");
+    out.set("root", { x: -r.w / 2, y: -r.h / 2, w: r.w, h: r.h });
+    const walk = (id) => {
+      if (nodes[id].collapsed && id !== "root" && !expand) return;
+      for (const k of tree.children.get(id)) {
+        const o = drag?.poses?.get(k) || nodes[k].pos || auto(k);
+        out.set(k, fromOffset(out.get(id), o, sizeOf(k)));
+        walk(k);
+      }
+    };
+    walk("root");
+    return out;
+  }
+  // 自由模式下，替 parent 的新子節點找一個不重疊的位置
+  function freeSpot(parent, moving) {
+    const all = computePositions(true), from = all.get(parent), size = moving ? sizeOf(moving) : { w: 60, h: 36 };
+    const skip = new Set(moving ? subtree(tree, moving) : []);
+    const mid = (p) => p.x + p.w / 2;
+    const kids = tree.children.get(parent).filter((k) => !skip.has(k)).map((k) => all.get(k));
+    const down = settings.layout === "down";
+    let box;
+    if (down) {
+      const last = kids.sort((a, b) => a.x + a.w - b.x - b.w).at(-1);
+      box = { ...size, x: last ? last.x + last.w + 24 : mid(from) - size.w / 2, y: last ? last.y : from.y + from.h + GAP_X };
+    } else {
+      const lefts = kids.filter((p) => mid(p) < mid(from));
+      const left = parent !== "root" ? mid(from) < mid(all.get(tree.parent.get(parent)))
+        : settings.layout === "both" ? lefts.length < kids.length - lefts.length : settings.layout === "left";
+      const last = kids.filter((p) => (mid(p) < mid(from)) === left).sort((a, b) => a.y + a.h - b.y - b.h).at(-1);
+      box = { ...size, y: last ? last.y + last.h + GAP_Y : from.y + from.h / 2 - size.h / 2 };
+      if (left) box.x = (last ? last.x + last.w : from.x - GAP_X) - size.w;
+      else box.x = last ? last.x : from.x + from.w + GAP_X;
+    }
+    const others = [...all].filter(([id]) => !skip.has(id)).map(([, p]) => p);
+    const hit = () => others.some((p) => box.x < p.x + p.w + 8 && box.x + box.w + 8 > p.x
+      && box.y < p.y + p.h + 8 && box.y + box.h + 8 > p.y);
+    for (let i = 0; i < 500 && hit(); i++) if (down) box.x += 12; else box.y += 12;
+    return round(toOffset(from, box, settings.layout));
+  }
+  // 選分布方式＝依該方式重新排好；手動位置會被取代，可復原
+  function setLayout(kind) {
+    if (editing) finishEdit(true);
+    const patch = { "@layout": kind }, auto = autoOffsets(kind);
+    let replaced = false;
+    for (const id of tree.parent.keys()) {
+      if (settings.mode === "free") { patch[`${id}/pos`] = round(auto(id)); replaced = true; }
+      else if (nodes[id].pos) patch[`${id}/pos`] = null;
+    }
+    wantFit = true;
+    commit(patch);
+    canvas.focus();
+    if (replaced) toast("已重新排列，可按「復原」找回原本的位置。");
+  }
+  function setMode(mode) {
+    if (editing) finishEdit(true);
+    if (mode === settings.mode) return;
+    const patch = { "@mode": mode };
+    if (mode === "free") {
+      // 固定目前的位置，之後拖動一個節點不會牽動其他節點
+      const auto = autoOffsets(settings.layout);
+      for (const id of tree.parent.keys()) if (!nodes[id].pos) patch[`${id}/pos`] = round(auto(id));
+    }
+    commit(patch);
+    canvas.focus();
+  }
+  function renderPanel() {
+    layoutBtns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.k === settings.layout)));
+    modeBtns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.k === settings.mode)));
+    const free = settings.mode === "free";
+    snapBox.checked = settings.snap;
+    snapRow.hidden = tidyBtn.hidden = !free;
+    modeHint.textContent = free
+      ? "節點可拖到任何位置，子節點會一起移動。拖到另一個節點上會改接過去。"
+      : "同層節點自動對齊。拖動可調整順序或換到別的分支。";
+  }
+  function layoutIcon(kind) {
+    const icon = document.createElementNS(SVG, "svg"), path = document.createElementNS(SVG, "path");
+    icon.setAttribute("viewBox", "0 0 40 24");
+    icon.setAttribute("aria-hidden", "true");
+    path.setAttribute("d", {
+      both: "M16 9h8v6h-8zM24 12h4M28 5v14M28 5h8M28 19h8M16 12h-4M12 5v14M12 5H4M12 19H4",
+      right: "M4 9h8v6H4zM12 12h8M20 4v16M20 4h14M20 12h14M20 20h14",
+      left: "M28 9h8v6h-8zM28 12h-8M20 4v16M20 4H6M20 12H6M20 20H6",
+      down: "M16 2h8v6h-8zM20 8v6M7 14h26M7 14v7M20 14v7M33 14v7",
+    }[kind]);
+    icon.append(path);
+    return icon;
+  }
+
   // ── 選取與文字編輯 ──────────────────────────────────────
+  const group = () => (multi.size ? [...multi] : [selected]).filter((id) => id !== "root" && nodes[id]);
+  // 去掉祖先也被選取的節點（搬祖先時就會一起走），並依畫面順序排列
+  function tops(ids) {
+    const set = new Set(ids);
+    return visibleIds(nodes, tree).filter((id) => {
+      if (!set.has(id)) return false;
+      for (let p = tree.parent.get(id); p; p = tree.parent.get(p)) if (set.has(p)) return false;
+      return true;
+    });
+  }
+  function setSelection(ids) {
+    multi = ids.size > 1 ? ids : new Set();
+    if (!ids.has(selected)) selected = [...ids].at(-1) ?? "root";
+    session.setPresence(selected, false);
+    paintState();
+  }
+  function toggleSelect(id) {
+    if (id === "root") return;
+    const ids = new Set(group());
+    if (!ids.delete(id)) ids.add(id);
+    setSelection(ids);
+  }
+  function setSelectMode(on) {
+    if (editing) finishEdit(true);
+    selectMode = on;
+    canvas.classList.toggle("selecting", on);
+    updateToolbar();
+    canvas.focus();
+  }
   function select(id) {
     if (editing && editing.id !== id) finishEdit(true);
+    multi = new Set();
     selected = id;
     session.setPresence(id, !!editing);
     if (tree && nodes[id]) paintState();
@@ -187,6 +364,7 @@ export function openEditor(root, store, mapId, goHome) {
     if (busy) return toast(`${map.members[busy.uid].name} 正在編輯這個節點。`);
     if (editing) finishEdit(true);
     selected = id;
+    multi = new Set();
     const text = elements.get(id).querySelector(".text");
     editing = { id, isNew, original: nodes[id].text, sent: nodes[id].text, text, timer: 0, composing: false };
     text.contentEditable = "plaintext-only";
@@ -263,8 +441,7 @@ export function openEditor(root, store, mapId, goHome) {
       if (!elements.has(id)) elements.set(id, createNode(id));
       const n = elements.get(id), text = n.firstChild, kids = tree.children.get(id).length;
       if (editing?.id !== id && text.textContent !== nodes[id].text) text.textContent = nodes[id].text;
-      const side = id === "root" ? "" : sideOf(nodes, tree, id);
-      n.className = `node d${Math.min(2, tree.depth.get(id))} c${colorOf(nodes, tree, id)} ${side}`;
+      n.className = `node d${Math.min(2, tree.depth.get(id))} c${colorOf(nodes, tree, id)}`;
       const fold = n.querySelector(".fold");
       fold.hidden = id === "root" || !kids;
       fold.textContent = nodes[id].collapsed ? subtree(tree, id).length - 1 : "−";
@@ -274,26 +451,31 @@ export function openEditor(root, store, mapId, goHome) {
       const n = elements.get(id);
       sizes.set(id, { w: n.offsetWidth, h: n.offsetHeight });
     }
-    pos = layout(nodes, tree, (id) => sizes.get(id));
-    for (const id of ids) {
-      const p = pos.get(id);
+    place();
+    paintState();
+  }
+  function place() {
+    pos = computePositions();
+    const vertical = settings.layout === "down";
+    for (const [id, p] of pos) {
+      if (!elements.has(id)) continue;
       elements.get(id).style.transform = `translate(${p.x}px, ${p.y}px)`;
       if (id === "root") continue;
       if (!links.has(id)) links.set(id, svg.appendChild(document.createElementNS(SVG, "path")));
-      const from = pos.get(tree.parent.get(id)), dir = sideOf(nodes, tree, id) === "l" ? -1 : 1;
-      const x1 = dir > 0 ? from.x + from.w : from.x, y1 = from.y + from.h / 2;
-      const x2 = dir > 0 ? p.x : p.x + p.w, y2 = p.y + p.h / 2, mid = (x1 + x2) / 2;
-      const path = links.get(id);
-      path.setAttribute("d", `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`);
+      const from = pos.get(tree.parent.get(id)), path = links.get(id), n = elements.get(id);
+      n.classList.toggle("b", vertical);
+      n.classList.toggle("l", !vertical && p.x + p.w / 2 < from.x + from.w / 2);
+      path.setAttribute("d", linkPath(from, p, vertical));
       path.setAttribute("class", `c${colorOf(nodes, tree, id)} d${Math.min(2, tree.depth.get(id))}`);
     }
-    paintState();
   }
   function paintState() {
     const here = new Map();
     for (const p of others()) here.set(p.node, [...(here.get(p.node) || []), p]);
+    const moving = drag?.tops ? movingIds(drag.tops) : new Set();
     for (const [id, n] of elements) {
-      n.classList.toggle("selected", id === selected);
+      n.classList.toggle("dragging", moving.has(id));
+      n.classList.toggle("selected", multi.size ? multi.has(id) : id === selected);
       n.classList.toggle("editing", editing?.id === id);
       const list = here.get(id), who = n.querySelector(".who");
       who.hidden = !list;
@@ -308,10 +490,14 @@ export function openEditor(root, store, mapId, goHome) {
   function updateToolbar() {
     undoBtn.disabled = !undoStack.length;
     redoBtn.disabled = !redoStack.length;
-    deleteBtn.disabled = siblingBtn.disabled = selected === "root";
+    const none = !group().length;
+    deleteBtn.disabled = none;
+    siblingBtn.disabled = selected === "root";
+    selectBtn.textContent = multi.size ? `已選 ${multi.size}` : "框選";
+    selectBtn.setAttribute("aria-pressed", String(selectMode));
     const color = tree && nodes[selected] ? colorOf(nodes, tree, selected) : -1;
     [...swatches.children].forEach((s, i) => {
-      s.disabled = selected === "root";
+      s.disabled = none;
       s.setAttribute("aria-pressed", String(i === color && selected !== "root"));
     });
   }
@@ -333,8 +519,10 @@ export function openEditor(root, store, mapId, goHome) {
   // ── 視野 ──────────────────────────────────────────────
   const applyView = () => {
     world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
-    canvas.style.backgroundPosition = `${view.x}px ${view.y}px`;
-    canvas.style.backgroundSize = `${28 * view.k}px ${28 * view.k}px`;
+    // 圓點畫在每格中央，往回移半格就會落在格線交點上
+    const g = GRID * view.k;
+    canvas.style.backgroundPosition = `${view.x - g / 2}px ${view.y - g / 2}px`;
+    canvas.style.backgroundSize = `${g}px ${g}px`;
   };
   function zoomAt(k, cx, cy) {
     k = Math.min(2.5, Math.max(0.2, k));
@@ -344,14 +532,16 @@ export function openEditor(root, store, mapId, goHome) {
     applyView();
   }
   const zoomBy = (f) => zoomAt(view.k * f, canvas.clientWidth / 2, canvas.clientHeight / 2);
+  // 寬螢幕上打開的設定區會佔掉左側
+  const inset = () => (panel.open && canvas.clientWidth > 700 ? panel.offsetWidth + 14 : 0);
   function fit() {
     const all = [...pos.values()];
     if (!all.length) return;
     const x0 = Math.min(...all.map((p) => p.x)), x1 = Math.max(...all.map((p) => p.x + p.w));
     const y0 = Math.min(...all.map((p) => p.y)), y1 = Math.max(...all.map((p) => p.y + p.h));
-    const W = canvas.clientWidth, H = canvas.clientHeight - 70; // 底部留給工具列
+    const left = inset(), W = canvas.clientWidth - left, H = canvas.clientHeight - 70; // 底部留給工具列
     view.k = Math.max(0.2, Math.min(1.1, (W - 80) / (x1 - x0), (H - 80) / (y1 - y0)));
-    view.x = W / 2 - ((x0 + x1) / 2) * view.k;
+    view.x = left + W / 2 - ((x0 + x1) / 2) * view.k;
     view.y = H / 2 - ((y0 + y1) / 2) * view.k;
     applyView();
   }
@@ -360,7 +550,8 @@ export function openEditor(root, store, mapId, goHome) {
     if (!p) return;
     const m = 40, W = canvas.clientWidth, H = canvas.clientHeight - 70;
     const l = view.x + p.x * view.k, r = l + p.w * view.k, t = view.y + p.y * view.k, b = t + p.h * view.k;
-    if (l < m) view.x += m - l; else if (r > W - m) view.x -= r - W + m;
+    const left = inset() + m;
+    if (l < left) view.x += left - l; else if (r > W - m) view.x -= r - W + m;
     if (t < m) view.y += m - t; else if (b > H - m) view.y -= b - H + m;
     applyView();
   }
@@ -373,13 +564,22 @@ export function openEditor(root, store, mapId, goHome) {
       view.y -= e.shiftKey ? 0 : e.deltaY;
       applyView();
     }
+    if (drag?.moved && !drag.pan) dragTo();
   }, { passive: false });
   // 瀏覽器為了露出輸入游標會自行捲動容器，會讓座標錯位
   canvas.addEventListener("scroll", () => { canvas.scrollLeft = canvas.scrollTop = 0; });
 
   // ── 滑鼠與觸控 ─────────────────────────────────────────
   const pointers = new Map();
-  let drag = null, pinch = null;
+  let pinch = null;
+  const middle = () => {
+    const [a, b] = [...pointers.values()], r = canvas.getBoundingClientRect();
+    return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top };
+  };
+  const toWorld = (x, y) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: (x - r.left - view.x) / view.k, y: (y - r.top - view.y) / view.k };
+  };
   canvas.addEventListener("pointerdown", (e) => {
     if (e.button || e.target.closest(".fold")) return;
     const id = e.target.closest(".node")?.dataset.id;
@@ -391,75 +591,174 @@ export function openEditor(root, store, mapId, goHome) {
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 2) {
       endDrag();
-      const [a, b] = [...pointers.values()];
-      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: view.k };
+      pinch = { ...middle(), k: view.k };
+      pinch.d ||= 1;
       return;
     }
-    if (id && nodes[id]) select(id);
-    drag = { id, x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false };
+    if (pointers.size > 2 || !tree) return;
+    const add = e.ctrlKey || e.metaKey, node = id && nodes[id];
+    let tapped = false;
+    if (node && (add || e.shiftKey)) return toggleSelect(id);
+    if (node) {
+      if (group().includes(id)) tapped = true; // 放開時才決定，因為可能是要拖整組
+      else if (selectMode) toggleSelect(id);
+      else select(id);
+    }
+    drag = {
+      id: node ? id : null, tapped, moved: false,
+      x: e.clientX, y: e.clientY, cx: e.clientX, cy: e.clientY, vx: view.x, vy: view.y,
+      from: toWorld(e.clientX, e.clientY),
+      marquee: !node && (selectMode || e.shiftKey || add), base: add ? group() : [],
+    };
   });
   canvas.addEventListener("pointermove", (e) => {
     if (!pointers.has(e.pointerId)) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pinch && pointers.size === 2) {
-      const [a, b] = [...pointers.values()], r = canvas.getBoundingClientRect();
-      zoomAt(pinch.k * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top);
-      return;
+    if (pinch) {
+      if (pointers.size !== 2) return;
+      const m = middle();
+      view.x += m.x - pinch.x; view.y += m.y - pinch.y;
+      pinch.x = m.x; pinch.y = m.y;
+      return zoomAt(pinch.k * m.d / pinch.d, m.x, m.y);
     }
     if (!drag) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (!drag.moved && Math.hypot(dx, dy) < 6) return;
-    drag.moved = true;
-    if (!drag.id || drag.id === "root") {
-      view.x = drag.vx + dx; view.y = drag.vy + dy;
+    drag.cx = e.clientX; drag.cy = e.clientY;
+    if (!drag.moved) {
+      if (Math.hypot(drag.cx - drag.x, drag.cy - drag.y) < 6) return;
+      drag.moved = true;
+      drag.pan = !drag.marquee && (!drag.id || drag.id === "root");
+      if (drag.id && !drag.pan) drag.tops = tops(group());
+      if (!drag.pan) edgePan(drag);
+    }
+    dragTo();
+  });
+  // 拖到畫布邊緣時自動捲動，才能選取或搬到畫面外
+  function edgePan(d) {
+    if (drag !== d) return;
+    const r = canvas.getBoundingClientRect(), m = 36;
+    const speed = (v, lo, hi) => (v < lo + m ? Math.min(12, (lo + m - v) / 3) : v > hi - m ? -Math.min(12, (v - hi + m) / 3) : 0);
+    const sx = speed(d.cx, r.left, r.right), sy = speed(d.cy, r.top, r.bottom);
+    if (sx || sy) { view.x += sx; view.y += sy; applyView(); dragTo(); }
+    requestAnimationFrame(() => edgePan(d));
+  }
+  function dragTo() {
+    const d = drag;
+    if (d.pan) {
+      view.x = d.vx + d.cx - d.x; view.y = d.vy + d.cy - d.y;
       return applyView();
     }
-    if (!nodes[drag.id]) return endDrag();
-    if (!drag.ghost) {
-      drag.ghost = el("div", { class: "ghost" }, nodes[drag.id].text);
-      document.body.append(drag.ghost);
-      elements.get(drag.id)?.classList.add("dragging");
+    const at = toWorld(d.cx, d.cy);
+    if (d.marquee) return marqueeTo(d, at);
+    d.tops = d.tops.filter((id) => pos.has(id));
+    if (!d.tops.length || !pos.has(d.id)) return endDrag();
+    if (settings.mode === "free") {
+      d.start ||= new Map([d.id, tree.parent.get(d.id), ...d.tops].map((id) => [id, { ...pos.get(id) }]));
+      let dx = at.x - d.from.x, dy = at.y - d.from.y;
+      if (settings.snap) {
+        // 對齊的是朝向父節點的那一緣（向下時是中線）與垂直中心；整組以抓住的節點為準
+        const s = d.start.get(d.id), p = { ...s, x: s.x + dx, y: s.y + dy };
+        const { a } = toOffset(d.start.get(tree.parent.get(d.id)) || pos.get(tree.parent.get(d.id)), p, settings.layout);
+        const ax = a === "l" ? 0 : a === "r" ? p.w : p.w / 2;
+        dx += Math.round((p.x + ax) / GRID) * GRID - p.x - ax;
+        dy += Math.round((p.y + p.h / 2) / GRID) * GRID - p.y - p.h / 2;
+      }
+      d.poses = new Map(d.tops.filter((id) => d.start.has(id)).map((id) => {
+        const s = d.start.get(id);
+        return [id, toOffset(pos.get(tree.parent.get(id)), { ...s, x: s.x + dx, y: s.y + dy }, settings.layout)];
+      }));
+      place();
+      paintState();
+    } else if (!d.ghost) {
+      d.ghost = el("div", { class: "ghost" }, d.tops.length > 1 ? `${d.tops.length} 個節點` : nodes[d.tops[0]].text);
+      document.body.append(d.ghost);
+      paintState();
     }
-    drag.ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 12}px)`;
-    drag.drop = dropAt(e.clientX, e.clientY);
+    if (d.ghost) d.ghost.style.transform = `translate(${d.cx + 12}px, ${d.cy + 12}px)`;
+    d.drop = dropAt(d);
     for (const [id, n] of elements) {
-      if (drag.drop?.target === id) n.dataset.drop = drag.drop.where; else delete n.dataset.drop;
+      if (d.drop?.target === id) n.dataset.drop = d.drop.where; else delete n.dataset.drop;
     }
-  });
-  function dropAt(x, y) {
-    const n = document.elementFromPoint(x, y)?.closest(".node");
-    const target = n?.dataset.id;
-    if (!target || !nodes[target] || subtree(tree, drag.id).includes(target)) return null;
-    const r = n.getBoundingClientRect(), f = (y - r.top) / r.height;
-    const where = target === "root" ? "in" : f < 0.3 ? "before" : f > 0.7 ? "after" : "in";
-    return { target, where, side: x < r.left + r.width / 2 ? "l" : "r" };
+  }
+  function marqueeTo(d, at) {
+    const x0 = Math.min(at.x, d.from.x), x1 = Math.max(at.x, d.from.x);
+    const y0 = Math.min(at.y, d.from.y), y1 = Math.max(at.y, d.from.y);
+    d.box ||= canvas.appendChild(el("div", { class: "marquee" }));
+    d.box.style.transform = `translate(${view.x + x0 * view.k}px, ${view.y + y0 * view.k}px)`;
+    d.box.style.width = `${(x1 - x0) * view.k}px`;
+    d.box.style.height = `${(y1 - y0) * view.k}px`;
+    const hits = [...pos].filter(([id, p]) => id !== "root" && p.x < x1 && p.x + p.w > x0 && p.y < y1 && p.y + p.h > y0);
+    setSelection(new Set([...d.base, ...hits.map(([id]) => id)]));
+  }
+  const movingIds = (list) => new Set(list.filter((id) => nodes[id]).flatMap((id) => subtree(tree, id)));
+  function dropAt(d) {
+    const free = settings.mode === "free";
+    if (free && d.tops.length > 1) return null; // 整組自由拖動只移動位置，避免誤接
+    const n = document.elementFromPoint(d.cx, d.cy)?.closest(".node"), target = n?.dataset.id;
+    if (!target || !nodes[target] || movingIds(d.tops).has(target)) return null;
+    if (free && target === tree.parent.get(d.tops[0])) return null;
+    const r = n.getBoundingClientRect();
+    const f = settings.layout === "down" ? (d.cx - r.left) / r.width : (d.cy - r.top) / r.height;
+    const where = target === "root" || free ? "in" : f < 0.3 ? "before" : f > 0.7 ? "after" : "in";
+    return { target, where, side: d.cx < r.left + r.width / 2 ? "l" : "r" };
   }
   function endDrag() {
-    drag?.ghost?.remove();
-    elements.forEach((n) => { delete n.dataset.drop; n.classList.remove("dragging"); });
+    const d = drag;
     drag = null;
+    d?.ghost?.remove();
+    d?.box?.remove();
+    elements.forEach((n) => { delete n.dataset.drop; n.classList.remove("dragging"); });
+    if (d?.poses && tree) place();
   }
   canvas.addEventListener("pointerup", (e) => {
     pointers.delete(e.pointerId);
     if (pinch) { if (!pointers.size) pinch = null; return; }
     const d = drag;
+    const landed = d?.poses && new Map([...d.poses.keys()].map((id) => [id, pos.get(id)]));
     endDrag();
-    if (!d?.drop || !nodes[d.id] || !nodes[d.drop.target] || subtree(tree, d.id).includes(d.drop.target)) return;
-    const { target, where, side } = d.drop;
+    if (!d) return;
+    if (!d.moved) {
+      if (d.tapped && multi.size) { if (selectMode) toggleSelect(d.id); else select(d.id); }
+      else if (!d.id && multi.size && !d.base.length) select(selected);
+      return;
+    }
+    if (d.pan || d.marquee) return;
     const patch = {};
-    let parent, order;
+    if (landed && !d.drop) {
+      // 還沒存過位置的節點一併固定，才不會因為這次搬動而重新排列
+      const auto = autoOffsets(settings.layout);
+      for (const id of tree.parent.keys()) if (!nodes[id].pos) patch[`${id}/pos`] = round(auto(id));
+      for (const [id, o] of d.poses) {
+        const p = landed.get(id);
+        if (!nodes[id] || !p) continue;
+        patch[`${id}/pos`] = round(o);
+        // 記住在中心的哪一側，切回自動排列時才會留在同一邊
+        const side = p.x + p.w / 2 < 0 ? "l" : "r";
+        if (tree.parent.get(id) === "root" && settings.layout === "both" && nodes[id].side !== side) patch[`${id}/side`] = side;
+      }
+      if (Object.keys(patch).length) commit(patch);
+      return;
+    }
+    const list = d.tops.filter((id) => nodes[id]);
+    if (!d.drop || !list.length || !nodes[d.drop.target] || movingIds(list).has(d.drop.target)) return;
+    const { target, where, side } = d.drop;
+    let parent, orders;
     if (where === "in") {
       parent = target;
-      const kids = tree.children.get(parent).filter((k) => k !== d.id);
-      order = kids.length ? nodes[kids.at(-1)].order + 1 : 0;
+      const kids = tree.children.get(parent).filter((k) => !list.includes(k));
+      const next = kids.length ? nodes[kids.at(-1)].order + 1 : 0;
+      orders = list.map((_, i) => next + i);
       if (nodes[target].collapsed) patch[`${target}/collapsed`] = null;
     } else {
       parent = tree.parent.get(target);
-      order = orderNear(parent, target, where === "after", d.id);
+      orders = ordersNear(parent, target, where === "after", list);
     }
-    patch[`${d.id}/parent`] = parent;
-    patch[`${d.id}/order`] = order;
-    patch[`${d.id}/side`] = parent !== "root" ? null : where === "in" ? side : sideOf(nodes, tree, target);
+    list.forEach((id, i) => {
+      const spot = settings.mode === "free" ? freeSpot(parent, id) : null;
+      if (spot || nodes[id].pos) patch[`${id}/pos`] = spot;
+      patch[`${id}/parent`] = parent;
+      patch[`${id}/order`] = orders[i];
+      patch[`${id}/side`] = parent !== "root" ? null : where === "in" ? side : sideOf(nodes, tree, target);
+    });
     commit(patch);
   });
   canvas.addEventListener("pointercancel", (e) => {
@@ -468,6 +767,7 @@ export function openEditor(root, store, mapId, goHome) {
     endDrag();
   });
   canvas.addEventListener("dblclick", (e) => {
+    if (e.shiftKey || e.ctrlKey || e.metaKey) return;
     // 指標被畫布捕捉時 target 會是畫布，改用座標找節點
     const id = document.elementFromPoint(e.clientX, e.clientY)?.closest(".node")?.dataset.id;
     if (id) startEdit(id);
@@ -505,7 +805,9 @@ export function openEditor(root, store, mapId, goHome) {
     if (document.activeElement !== canvas) return;
     if (mod && key === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
     else if (mod && key === "y") { e.preventDefault(); redo(); }
+    else if (mod && key === "a") { e.preventDefault(); setSelection(new Set([...pos.keys()].filter((id) => id !== "root"))); }
     else if (mod || e.altKey) return;
+    else if (e.key === "Escape") { if (multi.size) select(selected); else if (selectMode) setSelectMode(false); }
     else if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); addChild(); }
     else if (e.key === "Enter") { e.preventDefault(); addSibling(); }
     else if (e.key === "F2") { e.preventDefault(); startEdit(selected); }
@@ -552,8 +854,9 @@ export function openEditor(root, store, mapId, goHome) {
   function showHelp() {
     const keys = [["Tab", "新增子節點"], ["Enter", "新增同層節點"], ["F2／連按兩下", "編輯文字"],
       ["Shift + Enter", "編輯時換行"], ["Esc", "取消編輯"], ["Delete", "刪除節點與其分支"], ["空白鍵", "收合或展開"],
-      ["方向鍵", "移動選取"], ["Ctrl + Z／Y", "復原／重做"], ["拖曳節點", "搬到別的分支或調整順序"],
-      ["Ctrl + 滾輪", "縮放"], ["拖曳空白處", "移動畫面"]];
+      ["方向鍵", "移動選取"], ["Ctrl + Z／Y", "復原／重做"], ["拖曳節點", "依左上「版面設定」移動或換分支"],
+      ["Ctrl + 滾輪", "縮放"], ["拖曳空白處", "移動畫面"],
+      ["Shift + 拖曳空白處", "框選多個節點，再拖其中一個可一起移動"], ["Ctrl + 點節點", "加入或移出選取"], ["Ctrl + A", "全選"]];
     openDialog("快速鍵", el("dl", { class: "keys" }, ...keys.flatMap(([k, d]) => [el("dt", {}, k), el("dd", {}, d)])));
   }
 
