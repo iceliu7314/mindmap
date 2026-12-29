@@ -1,0 +1,92 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "userMaps": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$mapId": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isNumber()"
+        }
+      }
+    },
+
+    "invites": {
+      "$code": {
+        ".read": "auth != null",
+        ".write": "auth != null && (!data.exists() || root.child('maps/' + data.child('mapId').val() + '/meta/owner').val() === auth.uid) && (!newData.exists() || (!data.exists() && root.child('maps/' + newData.child('mapId').val() + '/meta/owner').val() === auth.uid))",
+        ".validate": "$code.matches(/^[A-Z2-9]{8}$/) && newData.hasChildren(['mapId'])",
+        "mapId": { ".validate": "newData.isString()" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "maps": {
+      "$mapId": {
+        ".read": "auth != null && data.child('members/' + auth.uid).exists()",
+        ".write": "auth != null && ((!data.exists() && newData.child('meta/owner').val() === auth.uid && newData.child('members/' + auth.uid + '/role').val() === 'owner') || (data.child('meta/owner').val() === auth.uid && !newData.exists()))",
+        ".validate": "newData.hasChildren(['meta', 'members', 'nodes'])",
+
+        "meta": {
+          ".validate": "newData.hasChildren(['title', 'owner', 'updatedAt'])",
+          "title": {
+            ".write": "auth != null && newData.exists() && root.child('maps/' + $mapId + '/members/' + auth.uid).exists()",
+            ".validate": "newData.isString() && newData.val().length <= 200"
+          },
+          "owner": { ".validate": "newData.isString()" },
+          "updatedAt": {
+            ".write": "auth != null && newData.exists() && root.child('maps/' + $mapId + '/members/' + auth.uid).exists()",
+            ".validate": "newData.isNumber()"
+          },
+          "$other": { ".validate": false }
+        },
+
+        "invite": {
+          ".write": "auth != null && root.child('maps/' + $mapId + '/meta/owner').val() === auth.uid",
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Z2-9]{8}$/)"
+        },
+
+        "members": {
+          "$uid": {
+            ".write": "auth != null && (($uid === auth.uid && !data.exists() && newData.child('role').val() === 'editor') || ($uid === auth.uid && !newData.exists() && data.child('role').val() !== 'owner') || ($uid !== auth.uid && !newData.exists() && root.child('maps/' + $mapId + '/meta/owner').val() === auth.uid))",
+            ".validate": "newData.hasChildren(['role', 'name']) && ((newData.child('role').val() === 'owner' && newData.parent().parent().child('meta/owner').val() === $uid) || (newData.child('role').val() === 'editor' && newData.child('code').isString() && newData.child('code').val().matches(/^[A-Z2-9]{8}$/) && root.child('invites/' + newData.child('code').val() + '/mapId').val() === $mapId))",
+            "role": { ".validate": "newData.isString()" },
+            "name": { ".validate": "newData.isString() && newData.val().length <= 100" },
+            "photo": { ".validate": "newData.isString() && newData.val().length <= 1000" },
+            "code": { ".validate": "newData.isString()" },
+            "$other": { ".validate": false }
+          }
+        },
+
+        "nodes": {
+          "$nodeId": {
+            ".write": "auth != null && root.child('maps/' + $mapId + '/members/' + auth.uid).exists() && ($nodeId !== 'root' || newData.exists())",
+            ".validate": "newData.hasChildren(['text', 'parent', 'order'])",
+            "text": { ".validate": "newData.isString() && newData.val().length <= 2000" },
+            "parent": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "order": { ".validate": "newData.isNumber()" },
+            "side": { ".validate": "newData.val() === 'l' || newData.val() === 'r'" },
+            "color": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 8" },
+            "collapsed": { ".validate": "newData.isBoolean()" },
+            "$other": { ".validate": false }
+          }
+        },
+
+        "presence": {
+          "$uid": {
+            ".write": "auth != null && ((auth.uid === $uid && root.child('maps/' + $mapId + '/members/' + auth.uid).exists()) || (root.child('maps/' + $mapId + '/meta/owner').val() === auth.uid && !newData.exists()))",
+            "$tab": {
+              "node": { ".validate": "newData.isString() && newData.val().length <= 40" },
+              "editing": { ".validate": "newData.isBoolean()" },
+              "$other": { ".validate": false }
+            }
+          }
+        },
+
+        "$other": { ".validate": false }
+      }
+    }
+  }
+}
