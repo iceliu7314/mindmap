@@ -580,7 +580,17 @@ export function openEditor(root, store, mapId, goHome) {
     const r = canvas.getBoundingClientRect();
     return { x: (x - r.left - view.x) / view.k, y: (y - r.top - view.y) / view.k };
   };
+  // 中鍵只用來移動畫面；擋掉瀏覽器內建的中鍵自動捲動
+  canvas.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
   canvas.addEventListener("pointerdown", (e) => {
+    if (e.button === 1 && !pointers.size) {
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      canvas.classList.add("panning");
+      drag = { id: null, middle: true, moved: false, x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+      return;
+    }
     if (e.button || e.target.closest(".fold")) return;
     const id = e.target.closest(".node")?.dataset.id;
     if (id && editing?.id === id) return;
@@ -704,6 +714,7 @@ export function openEditor(root, store, mapId, goHome) {
   function endDrag() {
     const d = drag;
     drag = null;
+    canvas.classList.remove("panning");
     d?.ghost?.remove();
     d?.box?.remove();
     elements.forEach((n) => { delete n.dataset.drop; n.classList.remove("dragging"); });
@@ -715,7 +726,7 @@ export function openEditor(root, store, mapId, goHome) {
     const d = drag;
     const landed = d?.poses && new Map([...d.poses.keys()].map((id) => [id, pos.get(id)]));
     endDrag();
-    if (!d) return;
+    if (!d || d.middle) return;
     if (!d.moved) {
       if (d.tapped && multi.size) { if (selectMode) toggleSelect(d.id); else select(d.id); }
       else if (!d.id && multi.size && !d.base.length) select(selected);
@@ -855,7 +866,7 @@ export function openEditor(root, store, mapId, goHome) {
     const keys = [["Tab", "新增子節點"], ["Enter", "新增同層節點"], ["F2／連按兩下", "編輯文字"],
       ["Shift + Enter", "編輯時換行"], ["Esc", "取消編輯"], ["Delete", "刪除節點與其分支"], ["空白鍵", "收合或展開"],
       ["方向鍵", "移動選取"], ["Ctrl + Z／Y", "復原／重做"], ["拖曳節點", "依左上「版面設定」移動或換分支"],
-      ["Ctrl + 滾輪", "縮放"], ["拖曳空白處", "移動畫面"],
+      ["Ctrl + 滾輪", "縮放"], ["拖曳空白處／按住中鍵拖曳", "移動畫面"],
       ["Shift + 拖曳空白處", "框選多個節點，再拖其中一個可一起移動"], ["Ctrl + 點節點", "加入或移出選取"], ["Ctrl + A", "全選"]];
     openDialog("快速鍵", el("dl", { class: "keys" }, ...keys.flatMap(([k, d]) => [el("dt", {}, k), el("dd", {}, d)])));
   }
