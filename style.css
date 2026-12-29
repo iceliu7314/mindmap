@@ -107,6 +107,7 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 }
 .node.l .fold { right: auto; left: -11px; }
 .canvas.selecting { cursor: crosshair; }
+.canvas.panning, .canvas.panning * { cursor: grabbing; }
 .marquee {
   position: absolute; left: 0; top: 0; z-index: 4; pointer-events: none;
   border: 1.5px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent);
