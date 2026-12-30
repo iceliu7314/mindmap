@@ -57,8 +57,10 @@ export function drawMap({ pos, elements, links, tags, zoom }, background) {
   for (const path of links.values()) {
     g.strokeStyle = branch(path);
     g.lineWidth = path.classList.contains("d1") ? 3.5 : 2;
+    g.setLineDash(path.classList.contains("rel") ? [8, 5] : []);
     g.stroke(new Path2D(path.getAttribute("d")));
   }
+  g.setLineDash([]);
   const family = getComputedStyle(document.documentElement).fontFamily;
   for (const l of labels) {
     if (background) { g.fillStyle = background; g.fillRect(l.x, l.y, l.w, l.h); } else g.clearRect(l.x, l.y, l.w, l.h);

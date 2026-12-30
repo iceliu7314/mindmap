@@ -1,6 +1,6 @@
 import {
   GAP_X, GAP_Y, GRID, autoLayout, buildTree, colorOf, fromOffset, linkPath, sideOf, subtree, toOffset, visibleIds, ORIGIN, boundsOf, clearShift,
-  isDown, kindOf, spacing, startOf,
+  INDENT, isDown, kindOf, orgPath, relationPath, spacing, startOf,
 } from "./tree.js";
 import { exportMap } from "./export.js";
 import { POLYGONS, SHAPES, SHAPE_ICONS, flowPath, insetPolygon, shapeOf } from "./flow.js";
@@ -8,7 +8,7 @@ import { isDenied, newId, showCode } from "./store.js";
 import { avatar, confirmDialog, copy, el, openDialog, toast, userColor } from "./ui.js";
 
 const SVG = "http://www.w3.org/2000/svg";
-const LAYOUTS = { both: "左右展開", right: "全部向右", left: "全部向左", down: "全部向下" };
+const LAYOUTS = { both: "左右展開", right: "全部向右", left: "全部向左", down: "全部向下", org: "組織圖" };
 const PANEL_KEY = "mindmap-panel";
 const COLOR_NAMES = ["青綠", "珊瑚", "靛藍", "琥珀", "紫", "橄欖", "玫紅", "天藍"];
 
@@ -30,10 +30,18 @@ export function openEditor(root, store, mapId, goHome) {
   const people = el("div", { class: "people" });
   const svg = document.createElementNS(SVG, "svg");
   const world = el("div", { class: "world" }, svg);
-  let hovered = null;
+  let hovered = null, sizing = null;
+  const entries = new Map(); // 流程圖每個方塊有箭頭進來的邊
+  const sizers = el("div", { hidden: true }, ...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => {
+    const b = el("div", { class: `sizer ${x * y > 0 ? "nwse" : "nesw"}`, title: "拖動調整大小，連按兩下恢復自動大小", "data-x": x, "data-y": y,
+      onpointerdown: (e) => startSize(e, b), onpointermove: (e) => moveSize(e, b),
+      onpointerup: (e) => endSize(e, true), onpointercancel: (e) => endSize(e, false),
+      ondblclick: (e) => { e.stopPropagation(); resetSize(); } });
+    return b;
+  }));
   const adders = el("div", { class: "adders", hidden: true }, ...["up", "right", "down", "left"].map((dir) =>
     el("button", { class: "adder", tabindex: "-1", "data-dir": dir, onclick: () => { const id = hovered; showAdders(null); if (id) addBeside(id, dir); } }, "＋")));
-  world.append(adders);
+  world.append(adders, sizers);
   const canvas = el("div", { class: "canvas", tabindex: "0", "aria-label": "心智圖畫布" }, world);
   const undoBtn = btn("↶", "復原 (Ctrl+Z)", () => undo(), "step");
   const redoBtn = btn("↷", "重做 (Ctrl+Y)", () => redo(), "step");
@@ -213,7 +221,7 @@ export function openEditor(root, store, mapId, goHome) {
     const left = inset(), g = (v) => Math.round(v / GRID) * GRID;
     at ||= { x: (left + (canvas.clientWidth - left) / 2 - view.x) / view.k, y: ((canvas.clientHeight - foot()) / 2 - view.y) / view.k };
     const c = settings.snap || settings.mode === "auto" ? { x: g(at.x), y: g(at.y) } : at;
-    const box = { x: c.x - 60, y: c.y - 30, w: 120, h: 60 }, down = type === "flow" || settings.layout === "down"; // 新流程圖預設向下
+    const box = { x: c.x - 60, y: c.y - 30, w: 120, h: 60 }, down = type === "flow" || isDown(settings.layout); // 新流程圖預設向下
     const others = settings.mode === "free" ? [...pos.values()]
       : tree.roots.map((r) => boundsOf(subtree(tree, r).filter((id) => pos.has(id)).map((id) => pos.get(id))));
     const shift = clearShift(box, others, down), id = newId("n");
@@ -237,32 +245,17 @@ export function openEditor(root, store, mapId, goHome) {
     const parent = tree.parent.get(selected);
     add(parent, ordersNear(parent, selected, true)[0], sideOf(nodes, tree, selected));
   }
-  // 從流程圖方塊的某一邊新增：順向是下一步、逆向是插入前一步、兩側是另一條分支
+  // 從流程圖方塊的某一邊新增：順著流程的一邊是下一步，其他邊是另一條分支
   function addBeside(id, dir) {
     if (editing) finishEdit(true);
     if (!nodes[id] || !isFlow(id)) return;
     const right = kindOf(nodes, tree, id) === "flowRight", free = settings.mode === "free";
-    if (dir === (right ? "left" : "up")) return insertBefore(id, right, free);
     const kids = tree.children.get(id), ahead = dir === (right ? "right" : "down");
     const first = !ahead && (dir === "left" || dir === "up");
     const order = !kids.length ? 0 : first ? nodes[kids[0]].order - 1 : nodes[kids.at(-1)].order + 1;
     add(id, order, "r", free ? besideSpot(id, dir, right, ahead) : null);
   }
-  function insertBefore(id, right, free) {
-    if (isStart(id)) return;
-    const n = nodes[id], fresh = newId("n"), { main } = spacing(right ? "flowRight" : "flow");
-    const node = { text: "", parent: tree.parent.get(id), order: n.order };
-    for (const k of ["label", "side"]) if (n[k] != null) node[k] = n[k];
-    const patch = { [fresh]: node, [`${id}/parent`]: fresh, [`${id}/order`]: 0, [`${id}/label`]: null, [`${id}/side`]: null };
-    if (free) {
-      const h = sizeOf(id).h;
-      node.pos = round(n.pos || autoOffsets(settings.layout)(id));
-      patch[`${id}/pos`] = right ? { a: "l", x: main, y: 0 } : round({ a: "c", x: 0, y: main + 22 + h / 2 });
-    }
-    wantEdit = fresh;
-    commit(patch);
-  }
-  // 自由模式下的位置：緊鄰那一邊；有東西擋住時，順著流程方向往後找空位
+  // 自由模式下的位置：緊鄰那一邊；有東西擋住時，往旁邊找空位
   function besideSpot(id, dir, right, ahead) {
     const all = computePositions(true), from = all.get(id), size = { w: 100, h: 44 };
     const gap = ahead ? spacing(right ? "flowRight" : "flow").main : 64;
@@ -273,7 +266,7 @@ export function openEditor(root, store, mapId, goHome) {
       return [...all.values()].some((p) => b.x < p.x + p.w + 8 && b.x + b.w + 8 > p.x && b.y < p.y + p.h + 8 && b.y + b.h + 8 > p.y);
     };
     if (ahead && hit()) return freeSpot(id);
-    for (let i = 0; i < 500 && hit(); i++) if (right) o.x += 12; else o.y += 12;
+    for (let i = 0; i < 500 && hit(); i++) if (dir === "up" || dir === "down") o.x += 12; else o.y += 12;
     return round(o);
   }
   // 在 target 前或後插入 moving 這些節點（未給則一個新節點）所需的順序值
@@ -325,7 +318,7 @@ export function openEditor(root, store, mapId, goHome) {
     const walk = (id) => {
       if (nodes[id].collapsed && !isStart(id) && !expand) return;
       for (const k of tree.children.get(id)) {
-        const o = drag?.poses?.get(k) || nodes[k].pos || auto(k);
+        const o = drag?.poses?.get(k) || sizing?.poses.get(k) || nodes[k].pos || auto(k);
         out.set(k, fromOffset(out.get(id), o, sizeOf(k)));
         walk(k);
       }
@@ -343,12 +336,15 @@ export function openEditor(root, store, mapId, goHome) {
     const skip = new Set(moving ? subtree(tree, moving) : []);
     const mid = (p) => p.x + p.w / 2;
     const kids = tree.children.get(parent).filter((k) => !skip.has(k)).map((k) => all.get(k));
-    const kind = kindOf(nodes, tree, parent, settings.layout), down = isDown(kind);
+    const own = kindOf(nodes, tree, parent, settings.layout), kind = own === "org" && !isStart(parent) ? "orgList" : own, down = isDown(kind);
     const { cross, main } = spacing(kind);
     let box;
     if (down) {
       const last = kids.sort((a, b) => a.x + a.w - b.x - b.w).at(-1);
       box = { ...size, x: last ? last.x + last.w + cross : mid(from) - size.w / 2, y: last ? last.y : from.y + from.h + main };
+    } else if (kind === "orgList") {
+      const below = subtree(tree, parent).slice(1).filter((k) => !skip.has(k)).map((k) => all.get(k)).filter((p) => p.y >= from.y + from.h);
+      box = { ...size, x: mid(from) + INDENT, y: below.length ? Math.max(...below.map((p) => p.y + p.h)) + cross : from.y + from.h + main };
     } else {
       const lefts = kids.filter((p) => mid(p) < mid(from));
       const left = kind === "flowRight" ? false : !isStart(parent) ? mid(from) < mid(all.get(tree.parent.get(parent)))
@@ -457,6 +453,7 @@ export function openEditor(root, store, mapId, goHome) {
       right: "M4 9h8v6H4zM12 12h8M20 4v16M20 4h14M20 12h14M20 20h14",
       left: "M28 9h8v6h-8zM28 12h-8M20 4v16M20 4H6M20 12H6M20 20H6",
       down: "M16 2h8v6h-8zM20 8v6M7 14h26M7 14v7M20 14v7M33 14v7",
+      org: "M16 1h8v5h-8zM20 6v3M8 9h20M8 9v13M28 9v13M8 15h7M8 22h7M28 15h7M28 22h7",
       flow: "M14 1h12v5H14zM20 6v4M20 10l6 4-6 4-6-4zM20 18v5M26 14h7v8M30 19l3 3 3-3M17 20l3 3 3-3",
       flowRight: "M2 9h9v6H2zM11 12h5M16 12l6-5 6 5-6 5zM28 12h9M34 9l3 3-3 3",
       ...SHAPE_ICONS,
@@ -497,24 +494,34 @@ export function openEditor(root, store, mapId, goHome) {
   function startLink() {
     if (editing) finishEdit(true);
     if (linking) return setLinking(null);
-    if (!isFlow(selected)) return;
+    if (!nodes[selected]) return;
     setLinking(selected);
-    toast("請點選要連到的步驟，按 Esc 取消。");
+    toast(isFlow(selected) ? "請點選要連到的步驟，按 Esc 取消。" : "請點選要關聯的節點，按 Esc 取消。");
     canvas.focus();
   }
   function finishLink(target) {
     const from = linking;
     setLinking(null);
     if (!nodes[from] || !target || target === from) return;
+    if (!isFlow(from)) return finishRelation(from, target);
     if (startOf(tree, target) !== startOf(tree, from)) return toast("只能連到同一張流程圖裡的步驟。");
     if (tree.parent.get(target) === from || nodes[from].to?.[target] != null) return toast("這兩個步驟已經連在一起了。");
     commit({ [`${from}/to`]: { ...nodes[from].to, [target]: "" } });
+  }
+  // 心智圖節點之間的虛線關聯，可跨分支、跨起始點
+  function finishRelation(from, target) {
+    if (isFlow(target)) return toast("虛線關聯只能連到心智圖的節點。");
+    if (tree.parent.get(target) === from || tree.parent.get(from) === target) return toast("這兩個節點本來就是上下層。");
+    if (nodes[from].to?.[target] != null || nodes[target].to?.[from] != null) return toast("這兩個節點已經有關聯了。");
+    commit({ [`${from}/to`]: { ...nodes[from].to, [target]: "" } });
+    editLink(from, target);
   }
   // to 未給時編輯上一步連到 id 的線；有給則是 id 額外連到 to 的線
   function editLink(id, to) {
     if (editing) finishEdit(true);
     if (!nodes[id] || (to ? nodes[id].to?.[to] == null : isStart(id))) return;
-    const input = el("input", { maxlength: "40", "aria-label": "連線文字", placeholder: "例如：是、否、通過" });
+    const relation = !isFlow(id), title = relation ? "關聯文字" : "連線文字";
+    const input = el("input", { maxlength: "40", "aria-label": title, placeholder: relation ? "例如：協辦、督導（可留空）" : "例如：是、否、通過" });
     input.value = (to ? nodes[id].to[to] : nodes[id].label) || "";
     const save = (text) => {
       dialog.close();
@@ -529,10 +536,10 @@ export function openEditor(root, store, mapId, goHome) {
       if (nodes[id]) commit({ [`${id}/to`]: Object.keys(rest).length ? rest : null });
       canvas.focus();
     };
-    const dialog = openDialog("連線文字",
+    const dialog = openDialog(title,
       el("form", { onsubmit: (e) => { e.preventDefault(); save(input.value.trim()); } }, input,
-        el("div", { class: "row" }, ...["是", "否"].map((t) => el("button", { type: "button", onclick: () => save(t) }, t))),
-        el("footer", {}, to && el("button", { type: "button", class: "danger", onclick: drop }, "刪除連線"), el("button", { class: "primary" }, "儲存"))));
+        el("div", { class: "row" }, ...(relation ? ["協辦", "督導"] : ["是", "否"]).map((t) => el("button", { type: "button", onclick: () => save(t) }, t))),
+        el("footer", {}, to && el("button", { type: "button", class: "danger", onclick: drop }, relation ? "刪除關聯" : "刪除連線"), el("button", { class: "primary" }, "儲存"))));
     input.select();
   }
 
@@ -673,6 +680,10 @@ export function openEditor(root, store, mapId, goHome) {
       const flow = isFlow(id), shape = flow && shapeOf(nodes[id], isStart(id)), poly = POLYGONS[shape];
       n.className = `node ${flow ? `flow s-${shape}${poly ? " poly" : ""}` : `d${Math.min(2, tree.depth.get(id))}`} c${colorOf(nodes, tree, id)}`;
       n.style.padding = "";
+      const { w, h } = sizing?.id === id && sizing.moved ? sizing : nodes[id];
+      n.style.width = w ? `${w}px` : "";
+      n.style.minHeight = h ? `${h}px` : "";
+      n.classList.toggle("sized", !!(w || h));
       const fold = n.querySelector(".fold");
       fold.classList.toggle("open", !nodes[id].collapsed);
       n.classList.toggle("tint", !flow && isStart(id) && nodes[id].color != null);
@@ -683,7 +694,9 @@ export function openEditor(root, store, mapId, goHome) {
     // 菱形內能放字的範圍較小，依文字大小加寬
     for (const n of elements.values()) {
       if (!n.classList.contains("s-decide")) continue;
+      if (n.style.width) n.style.padding = `0 ${Math.round(parseFloat(n.style.width) * 0.19)}px`;
       const { offsetWidth: w, offsetHeight: h } = n.firstChild;
+      if (n.style.width) { n.style.paddingTop = n.style.paddingBottom = `${Math.round(h * 0.5)}px`; continue; }
       n.style.padding = `${Math.round(h * 0.5)}px ${Math.round(w * 0.32)}px`;
     }
     for (const id of ids) {
@@ -701,6 +714,7 @@ export function openEditor(root, store, mapId, goHome) {
   }
   function place() {
     pos = computePositions();
+    entries.clear();
     const flows = new Map(), usedTags = new Set();
     for (const [id, p] of pos) {
       if (!isFlow(id)) continue;
@@ -708,11 +722,7 @@ export function openEditor(root, store, mapId, goHome) {
       if (!flows.has(start)) flows.set(start, new Map());
       flows.get(start).set(id, { ...p, id, slant: shapeOf(nodes[id], isStart(id)) === "io" ? p.w * 0.04 : 0 });
     }
-    const drawFlow = (path, from, to, boxes, lane, text, key, onclick) => {
-      const r = flowPath(boxes.get(from), boxes.get(to), [...boxes.values()], lane, kindOf(nodes, tree, from) === "flowRight");
-      path.setAttribute("d", r.d);
-      path.setAttribute("class", `c${colorOf(nodes, tree, from)} flow`);
-      if (!text && !key.includes(">")) return;
+    const drawTag = (r, text, key, onclick) => {
       if (!tags.has(key)) tags.set(key, world.appendChild(el("button", { class: "tag", tabindex: "-1", onclick })));
       const tag = tags.get(key);
       usedTags.add(key);
@@ -721,20 +731,29 @@ export function openEditor(root, store, mapId, goHome) {
       tag.title = "編輯連線";
       tag.style.transform = `translate(${r.x}px, ${r.y}px) translate(-50%, -50%)`;
     };
+    const drawFlow = (path, from, to, boxes, lane, text, key, onclick) => {
+      const r = flowPath(boxes.get(from), boxes.get(to), [...boxes.values()], lane, kindOf(nodes, tree, from) === "flowRight");
+      if (!entries.has(to)) entries.set(to, new Set());
+      entries.get(to).add(r.into);
+      path.setAttribute("d", r.d);
+      path.setAttribute("class", `c${colorOf(nodes, tree, from)} flow`);
+      if (text || key.includes(">")) drawTag(r, text, key, onclick);
+    };
     for (const [id, p] of pos) {
-      const vertical = isDown(kindOf(nodes, tree, id, settings.layout));
+      const kind = kindOf(nodes, tree, id, settings.layout), vertical = isDown(kind), list = kind === "orgList";
       if (!elements.has(id)) continue;
       elements.get(id).style.transform = `translate(${p.x}px, ${p.y}px)`;
       if (isStart(id)) { links.get(id)?.remove(); links.delete(id); elements.get(id).classList.remove("b", "l"); continue; }
       if (!links.has(id)) links.set(id, svg.appendChild(document.createElementNS(SVG, "path")));
       const from = pos.get(tree.parent.get(id)), path = links.get(id), n = elements.get(id);
-      n.classList.toggle("b", vertical);
-      n.classList.toggle("l", !vertical && p.x + p.w / 2 < from.x + from.w / 2);
+      n.classList.toggle("b", vertical || list);
+      n.classList.toggle("list", list);
+      n.classList.toggle("l", !vertical && !list && p.x + p.w / 2 < from.x + from.w / 2);
       if (isFlow(id)) {
         drawFlow(path, tree.parent.get(id), id, flows.get(startOf(tree, id)), 0, nodes[id].label, id, () => editLink(id));
         continue;
       }
-      path.setAttribute("d", linkPath(from, p, vertical));
+      path.setAttribute("d", list || kind === "org" ? orgPath(from, p, list) : linkPath(from, p, vertical));
       path.setAttribute("class", `c${colorOf(nodes, tree, id)} d${Math.min(2, tree.depth.get(id))}`);
     }
     // 額外的連線：匯合或回到前面的步驟
@@ -749,9 +768,106 @@ export function openEditor(root, store, mapId, goHome) {
         drawFlow(links.get(key), from, to, boxes, lane++, text, key, () => editLink(from, to));
       }
     }
+    // 心智圖的虛線關聯
+    for (const [from, p] of pos) {
+      if (!nodes[from].to || isFlow(from) || !elements.has(from)) continue;
+      for (const [to, text] of Object.entries(nodes[from].to)) {
+        if (!pos.has(to) || !elements.has(to) || isFlow(to)) continue;
+        const key = `${from}>${to}`, r = relationPath(p, pos.get(to));
+        usedLinks.add(key);
+        if (!links.has(key)) links.set(key, svg.appendChild(document.createElementNS(SVG, "path")));
+        links.get(key).setAttribute("d", r.d);
+        links.get(key).setAttribute("class", `c${colorOf(nodes, tree, from)} rel`);
+        drawTag(r, text, key, () => editLink(from, to));
+      }
+    }
     for (const [key, path] of links) if (key.includes(">") && !usedLinks.has(key)) { path.remove(); links.delete(key); }
     for (const [key, tag] of tags) if (!usedTags.has(key)) { tag.remove(); tags.delete(key); }
     showAdders(hovered);
+    showSizers();
+  }
+  // 選取單一節點時，角落出現調整大小的控點。節點會往哪邊長，由它固定在哪一邊決定
+  function growth(id) {
+    const x = { side: 0 }, y = { side: 0 };
+    if (!isStart(id)) {
+      const p = pos.get(id), from = pos.get(tree.parent.get(id)), { a } = offsetIn(pos, id, p, settings.layout);
+      if (a !== "c") x.side = a === "l" ? 1 : -1;
+      if (a !== "c" && kindOf(nodes, tree, id, settings.layout) !== "orgList") return { x: x.side, y: 0 };
+      if (p.y >= from.y + from.h) y.side = 1;
+      else if (p.y + p.h <= from.y) y.side = -1;
+    }
+    return { x: x.side, y: y.side }; // 1、-1：只往那一邊長；0：以中心向兩邊長
+  }
+  function showSizers() {
+    const id = selected, p = pos?.get(id);
+    sizers.hidden = !p || !elements.has(id) || multi.size > 0 || !!editing || !!linking || selectMode || !!(drag?.moved && !drag.pan);
+    if (sizers.hidden) return;
+    const g = sizing?.grow || growth(id), s = adderSize();
+    for (const b of sizers.children) {
+      const sx = +b.dataset.x, sy = +b.dataset.y;
+      b.hidden = g.x === -sx || g.y === -sy;
+      b.style.transform = `translate(${sx > 0 ? p.x + p.w + 4 : p.x - 4}px, ${sy > 0 ? p.y + p.h + 4 : p.y - 4}px) translate(-50%, -50%) scale(${s})`;
+    }
+  }
+  function startSize(e, handle) {
+    if (e.button || sizing || !pos?.has(selected)) return;
+    e.preventDefault(); e.stopPropagation();
+    showAdders(null);
+    handle.setPointerCapture(e.pointerId);
+    const p = pos.get(selected);
+    sizing = { id: selected, pointer: e.pointerId, x: e.clientX, y: e.clientY, from: { w: p.w, h: p.h }, grow: growth(selected), poses: new Map() };
+  }
+  function moveSize(e, handle) {
+    const s = sizing;
+    if (s?.pointer !== e.pointerId) return;
+    if (!nodes[s.id]) { sizing = null; return; }
+    if (!s.moved && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 3) return;
+    s.moved = true;
+    const flow = isFlow(s.id), narrow = { decide: 90, io: 110 }[flow && shapeOf(nodes[s.id], isStart(s.id))] || 48;
+    const want = (axis, size, delta, least) => {
+      const v = Math.max(least, Math.min(1200, s.from[size] + delta * +handle.dataset[axis] / view.k * (s.grow[axis] ? 1 : 2)));
+      if (e.altKey) return Math.round(v);
+      // 接近其他節點的寬或高時，變成一樣大
+      let best = Math.round(v), near = 6 / view.k;
+      for (const [id, p] of pos) if (id !== s.id && isFlow(id) === flow && p[size] >= least && Math.abs(p[size] - v) < near) { near = Math.abs(p[size] - v); best = p[size]; }
+      return best;
+    };
+    s.w = want("x", "w", e.clientX - s.x, narrow);
+    s.h = want("y", "h", e.clientY - s.y, 28);
+    s.poses = new Map();
+    render();
+    // 自由模式下，方塊變大時把上下層推開，間距維持不變
+    if (settings.mode === "free") {
+      const now = sizes.get(s.id), dw = (now.w - s.from.w) / 2, dh = (now.h - s.from.h) / 2;
+      const push = (id, w, h) => {
+        const o = nodes[id].pos;
+        const list = kindOf(nodes, tree, id, settings.layout) === "orgList";
+        if (!o || (o.a !== "c" && !list)) return;
+        const k = sizeOf(id), y = Math.abs(o.y) >= (h + (id === s.id ? s.from.h : k.h)) / 2;
+        const x = !y && !list && Math.abs(o.x) >= (w + (id === s.id ? s.from.w : k.w)) / 2;
+        if (x || y) s.poses.set(id, round({ a: o.a, x: o.x + (x ? Math.sign(o.x) * dw : 0), y: o.y + (y ? Math.sign(o.y) * dh : 0) }));
+      };
+      if (!isStart(s.id) && s.grow.y) { const from = sizeOf(tree.parent.get(s.id)); push(s.id, from.w, from.h); }
+      for (const k of tree.children.get(s.id)) push(k, s.from.w, s.from.h);
+      place();
+    }
+  }
+  function endSize(e, save) {
+    const s = sizing;
+    if (s?.pointer !== e.pointerId) return;
+    sizing = null;
+    if (save && s.moved && nodes[s.id]) {
+      const patch = { [`${s.id}/w`]: s.w, [`${s.id}/h`]: s.h };
+      for (const [id, o] of s.poses) if (nodes[id]) patch[`${id}/pos`] = o;
+      commit(patch);
+    }
+    render();
+    canvas.focus({ preventScroll: true });
+  }
+  function resetSize() {
+    if (nodes[selected]?.w == null && nodes[selected]?.h == null) return;
+    commit({ [`${selected}/w`]: null, [`${selected}/h`]: null });
+    toast("已恢復自動大小。");
   }
   // 滑鼠移到流程圖方塊或它的周邊時，四邊出現「＋」
   const adderSize = () => Math.min(1.5, Math.max(0.6, 1 / view.k));
@@ -763,8 +879,9 @@ export function openEditor(root, store, mapId, goHome) {
     const back = kind === "flowRight" ? "left" : "up", decide = shapeOf(nodes[id], isStart(id)) === "decide";
     for (const b of adders.children) {
       const dir = b.dataset.dir, far = 11 * s + (dir === out ? 13 : 5);
-      b.hidden = dir === back && isStart(id);
-      b.title = dir === out ? "新增下一步" : dir === back ? "在前面插入一步" : decide ? "新增分支" : "從旁邊新增";
+      // 有箭頭進來的那一邊不能新增；自動格線下逆向也沒有位置可放
+      b.hidden = !!entries.get(id)?.has(dir) || (dir === back && settings.mode === "auto");
+      b.title = dir === out ? "新增下一步" : decide ? "新增分支" : "從旁邊新增";
       b.setAttribute("aria-label", b.title);
       const x = dir === "left" ? p.x - far : dir === "right" ? p.x + p.w + far : p.x + p.w / 2;
       const y = dir === "up" ? p.y - far : dir === "down" ? p.y + p.h + far : p.y + p.h / 2;
@@ -772,7 +889,7 @@ export function openEditor(root, store, mapId, goHome) {
     }
   }
   function hoverAt(e) {
-    if (e.pointerType === "touch" || e.buttons || !tree || !pos || e.target.closest?.(".adder")) return;
+    if (e.pointerType === "touch" || e.buttons || !tree || !pos || e.target.closest?.(".adder, .sizer")) return;
     const over = e.target.closest?.(".node")?.dataset.id;
     if (over) { if (over !== hovered) showAdders(over); return; }
     const at = toWorld(e.clientX, e.clientY), reach = 22 * adderSize() + 14;
@@ -800,6 +917,7 @@ export function openEditor(root, store, mapId, goHome) {
       }
     }
     updateToolbar();
+    showSizers();
   }
   function updateToolbar() {
     renderPanel();
@@ -818,8 +936,11 @@ export function openEditor(root, store, mapId, goHome) {
     typeRow.hidden = !one || !isStart(selected);
     shapeRow.hidden = !flow;
     labelBtn.hidden = !one || !flow || isStart(selected);
-    linkBtn.hidden = !one || !flow;
-    flowbar.hidden = typeRow.hidden && shapeRow.hidden;
+    linkBtn.hidden = !one || isFlow(selected) !== flow;
+    linkBtn.textContent = flow ? "連到…" : "虛線關聯…";
+    linkBtn.title = flow ? "再拉一條線到其他步驟" : "拉一條虛線到其他分支的節點";
+    linkBtn.setAttribute("aria-label", linkBtn.title);
+    flowbar.hidden = typeRow.hidden && shapeRow.hidden && linkBtn.hidden;
     if (!ready) return;
     childBtn.textContent = flow ? "＋下一步" : "＋子節點";
     typeBtns.forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.k === "flow") === isFlow(selected))));
@@ -849,6 +970,7 @@ export function openEditor(root, store, mapId, goHome) {
     canvas.style.backgroundPosition = `${view.x - g / 2}px ${view.y - g / 2}px`;
     canvas.style.backgroundSize = `${g}px ${g}px`;
     if (hovered) showAdders(hovered);
+    if (tree) showSizers();
   };
   function zoomAt(k, cx, cy) {
     k = Math.min(2.5, Math.max(0.2, k));
@@ -1039,7 +1161,9 @@ export function openEditor(root, store, mapId, goHome) {
   function aligner(d) {
     const moving = movingIds(d.tops), r = canvas.getBoundingClientRect();
     const a = toWorld(r.left, r.top), b = toWorld(r.right, r.bottom), reach = 8 / view.k;
-    const linked = (id) => tree.parent.get(d.id) === id || nodes[id].to?.[d.id] !== undefined || nodes[d.id].to?.[id] !== undefined;
+    // 組織圖的清單本來就要縮排，不對上層的中線；虛線關聯是曲線，也不需要拉直
+    const list = kindOf(nodes, tree, d.id, settings.layout) === "orgList", flow = isFlow(d.id);
+    const linked = (id) => (!list && tree.parent.get(d.id) === id) || (flow && (nodes[id].to?.[d.id] !== undefined || nodes[d.id].to?.[id] !== undefined));
     const others = [...pos].filter(([id, p]) => nodes[id] && !moving.has(id)
       && (linked(id) || (p.x < b.x && p.x + p.w > a.x && p.y < b.y && p.y + p.h > a.y)));
     return (axis, box) => {

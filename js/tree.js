@@ -43,16 +43,19 @@ export function startOf(tree, id) {
   while (tree.parent.has(id)) id = tree.parent.get(id);
   return id;
 }
-// 節點所在那棵樹的生長方向：流程圖看起始點自己的設定（flow 向下、flowRight 向右），其餘依版面設定
+// 節點所在那棵樹的生長方向：流程圖看起始點自己的設定（flow 向下、flowRight 向右），其餘依版面設定。
+// 組織圖（org）第一層橫向展開，第二層起是往下縮排的清單（orgList）
 export function kindOf(nodes, tree, id, kind) {
   const start = nodes[startOf(tree, id)];
-  return start.type !== "flow" ? kind : start.dir === "right" ? "flowRight" : "flow";
+  return start.type !== "flow" ? (kind === "org" && tree.depth.get(id) > 1 ? "orgList" : kind) : start.dir === "right" ? "flowRight" : "flow";
 }
 // 節點之間的距離：cross 為同層之間、main 為上下層之間。流程圖要留位置給箭頭和文字
 export const spacing = (kind) => ({
   flow: { cross: 40, main: 72 }, flowRight: { cross: 30, main: 104 }, down: { cross: 24, main: GAP_X },
+  org: { cross: 40, main: GAP_X }, orgList: { cross: 16, main: 20 },
 }[kind] || { cross: GAP_Y, main: GAP_X });
-export const isDown = (kind) => kind === "down" || kind === "flow";
+export const isDown = (kind) => kind === "down" || kind === "flow" || kind === "org";
+export const INDENT = 26; // 組織圖清單的左緣到上層中線的距離
 
 export function subtree(tree, id) {
   const out = [id];
@@ -153,7 +156,25 @@ function layoutTree(nodes, tree, size, kind, expand, root) {
 
   const r = size(root), top = tree.children.get(root);
   pos.set(root, { x: -r.w / 2, y: -r.h / 2, w: r.w, h: r.h });
-  if (kind === "both") {
+  if (kind === "org") {
+    // 清單由上往下排，每一項的下層接在它下面再往右縮排；回傳這一段的右緣與下緣
+    const list = (id, x, y) => {
+      const { w, h } = size(id), { cross: row, main: first } = spacing("orgList");
+      pos.set(id, { x, y, w, h });
+      const end = { right: x + w, bottom: y + h };
+      kids(id).forEach((k, i) => {
+        const b = list(k, x + w / 2 + INDENT, end.bottom + (i ? row : first));
+        end.right = Math.max(end.right, b.right); end.bottom = b.bottom;
+      });
+      return end;
+    };
+    let x = 0;
+    for (const id of top) x = list(id, x, r.h / 2 + step).right + gap;
+    if (top.length) {
+      const mid = (id) => pos.get(id).x + pos.get(id).w / 2, shift = (mid(top[0]) + mid(top.at(-1))) / 2;
+      pos.forEach((p, id) => { if (id !== root) p.x -= shift; });
+    }
+  } else if (kind === "both") {
     arrange(top.filter((id) => nodes[id].side !== "l"), 1);
     arrange(top.filter((id) => nodes[id].side === "l"), -1);
   } else arrange(top, kind === "left" ? -1 : 1);
@@ -175,6 +196,35 @@ export function fromOffset(from, o, { w, h }) {
     : o.a === "r" ? from.x + o.x - w
       : from.x + from.w / 2 + o.x - w / 2;
   return { x, y, w, h };
+}
+
+// 組織圖的直角連線；自由拖動後位置不適合時退回一般曲線
+export function orgPath(from, p, list) {
+  const x1 = from.x + from.w / 2, y1 = from.y + from.h, x2 = p.x + p.w / 2, y2 = p.y + p.h / 2;
+  if (!list && p.y >= y1 + 8) {
+    const turn = y1 + Math.min(24, (p.y - y1) / 2);
+    return `M${x1},${y1} V${turn} H${x2} V${p.y}`;
+  }
+  if (list && y2 > y1 + 4 && p.x >= x1 + 6) return `M${x1},${y1} V${y2} H${p.x}`;
+  if (list && y2 > y1 + 4 && p.x + p.w <= x1 - 6) return `M${x1},${y1} V${y2} H${p.x + p.w}`;
+  return linkPath(from, p, true);
+}
+
+// 不同分支之間的關聯線：從側邊拉出曲線，箭頭指向 p；左右沒有錯開時從右側繞過去
+export function relationPath(from, p) {
+  const y1 = from.y + from.h / 2, y2 = p.y + p.h / 2, r1 = from.x + from.w, r2 = p.x + p.w;
+  let x1, x2, c1, c2, dir;
+  if (p.x >= r1 + 24 || r2 <= from.x - 24) {
+    dir = p.x > from.x ? 1 : -1;
+    x1 = dir > 0 ? r1 : from.x; x2 = dir > 0 ? p.x : r2;
+    const bend = Math.max(40, Math.abs(x2 - x1) / 2);
+    c1 = x1 + dir * bend; c2 = x2 - dir * bend;
+  } else {
+    dir = -1; x1 = r1; x2 = r2;
+    c1 = c2 = Math.max(r1, r2) + Math.min(140, Math.max(40, Math.abs(y2 - y1) / 4));
+  }
+  const tip = `M${x2},${y2} l${-dir * 7},-4.5 M${x2},${y2} l${-dir * 7},4.5`;
+  return { d: `M${x1},${y1} C${c1},${y1} ${c2},${y2} ${x2},${y2} ${tip}`, x: (x1 + x2 + 3 * (c1 + c2)) / 8, y: (y1 + y2) / 2 };
 }
 
 // 兩個方塊之間的連線

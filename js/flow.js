@@ -22,7 +22,7 @@ export const SHAPE_ICONS = {
 export const shapeOf = (node, isStart) => (SHAPES[node.shape] ? node.shape : isStart ? "end" : "step");
 
 // from、p 是兩個節點的方框（slant 為平行四邊形側邊內縮量），boxes 是同一張流程圖的所有方框。
-// 回傳路徑（含箭頭）與文字的位置。lane 讓多條繞行的線錯開。
+// 回傳路徑（含箭頭）、文字的位置，以及箭頭從目標的哪一邊進入（into）。lane 讓多條繞行的線錯開。
 // 橫向時把 x、y 對調，用同一套「往下」的算法，最後再對調回來。
 export function flowPath(from, p, boxes, lane = 0, across = false) {
   if (across) {
@@ -43,7 +43,8 @@ export function flowPath(from, p, boxes, lane = 0, across = false) {
   const finish = (points, dx, dy, x, y) => {
     const [ex, ey] = points.at(-1);
     const head = [[ex - dx * 8 - dy * 5, ey - dy * 8 - dx * 5], [ex, ey], [ex - dx * 8 + dy * 5, ey - dy * 8 + dx * 5]];
-    return { d: `${line(points)} ${line(head)}`, x: across ? y : x, y: across ? x : y };
+    const [ax, ay] = across ? [dy, dx] : [dx, dy];
+    return { d: `${line(points)} ${line(head)}`, x: across ? y : x, y: across ? x : y, into: ax > 0 ? "left" : ax < 0 ? "right" : ay > 0 ? "up" : "down" };
   };
 
   // 順著方向：從尾端連到前端。橫向時文字也是橫的，要留比較長的一段
