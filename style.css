@@ -75,6 +75,7 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 .world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
 .world svg { position: absolute; overflow: visible; width: 1px; height: 1px; pointer-events: none; }
 .world path { fill: none; stroke: var(--c); stroke-width: 2; }
+.world .guide { stroke: #e0368c; stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
 .world path.d1 { stroke-width: 3.5; }
 .c0 { --c: var(--c0); } .c1 { --c: var(--c1); } .c2 { --c: var(--c2); } .c3 { --c: var(--c3); }
 .c4 { --c: var(--c4); } .c5 { --c: var(--c5); } .c6 { --c: var(--c6); } .c7 { --c: var(--c7); }
@@ -99,7 +100,8 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 .node.poly .text { position: relative; z-index: 1; }
 .shape { display: none; }
 .world .poly .shape { display: block; position: absolute; inset: -2px; width: calc(100% + 4px); height: calc(100% + 4px); }
-.shape polygon { fill: var(--surface); stroke: var(--c); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.shape polygon { fill: var(--surface); stroke: var(--c); stroke-width: 2; stroke-miterlimit: 12; }
+.shape .ring { display: none; fill: none; stroke-width: 2.5; stroke-linejoin: round; }
 .node.flow:not(:hover):not(.selected) .fold.open { opacity: 0; }
 .tag {
   position: absolute; left: 0; top: 0; padding: 0 6px; font-size: 13px; line-height: 20px; border-color: transparent;
@@ -110,8 +112,15 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 .node.selected { box-shadow: 0 0 0 3px var(--bg), 0 0 0 5.5px var(--accent); z-index: 2; }
 .node.remote:not(.selected) { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4.5px var(--user); }
 .node.poly.selected, .node.poly.remote, .node.poly[data-drop] { box-shadow: none; }
-.poly.remote .shape polygon { stroke: var(--user); stroke-width: 5; }
-.poly.selected .shape polygon, .poly[data-drop] .shape polygon { stroke: var(--accent); stroke-width: 5; }
+.poly.remote .shape .ring { display: block; stroke: var(--user); }
+.poly.selected .shape .ring, .poly[data-drop] .shape .ring { display: block; stroke: var(--accent); }
+.poly[data-drop] .shape .ring { stroke-width: 5; }
+.adder {
+  position: absolute; left: 0; top: 0; z-index: 4; width: 22px; height: 22px; padding: 0; border-radius: 50%;
+  display: grid; place-items: center; font-size: 14px; line-height: 1; color: var(--accent); border-color: var(--accent);
+}
+.adder[hidden] { display: none; }
+.adder:hover { background: var(--accent); color: var(--on-accent); }
 .node.editing { cursor: text; z-index: 3; }
 .node.editing .text { user-select: text; -webkit-user-select: text; }
 .node.dragging { opacity: .6; pointer-events: none; }
@@ -178,6 +187,7 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 .zoom { right: 14px; }
 .toolbar button, .zoom button { border-color: transparent; padding: 7px 10px; background: none; }
 .toolbar button:hover:not(:disabled), .zoom button:hover { background: var(--bg); }
+.toolbar .step { font-size: 27px; line-height: 1; padding: 3px 9px 7px; }
 .swatches { display: flex; gap: 5px; padding: 0 8px; }
 .toolbar .swatch { width: 22px; height: 22px; padding: 0; border-radius: 50%; background: var(--c); flex: none; }
 .toolbar .swatch:hover:not(:disabled) { background: var(--c); }

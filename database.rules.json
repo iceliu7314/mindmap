@@ -71,6 +71,7 @@
             "color": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 8" },
             "collapsed": { ".validate": "newData.isBoolean()" },
             "type": { ".validate": "newData.val() === 'flow'" },
+            "dir": { ".validate": "newData.val() === 'right'" },
             "shape": { ".validate": "newData.val() === 'end' || newData.val() === 'step' || newData.val() === 'decide' || newData.val() === 'io'" },
             "label": { ".validate": "newData.isString() && newData.val().length <= 40" },
             "to": {
