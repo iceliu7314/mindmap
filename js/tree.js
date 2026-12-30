@@ -1,13 +1,15 @@
 // 純函式：把節點資料整理成樹，並計算位置。
 export const GRID = 28, GAP_X = 56, GAP_Y = 14;
 
+// 起始點：中心主題 (root) 與其他 parent 為空字串的節點，各自是一棵樹，depth 為 0。
 export function buildTree(nodes) {
   const parent = new Map(), children = new Map();
   const ids = Object.keys(nodes);
   const byOrder = (a, b) => nodes[a].order - nodes[b].order || (a < b ? -1 : 1);
+  const roots = ["root", ...ids.filter((id) => id !== "root" && nodes[id].parent === "").sort(byOrder)];
   ids.forEach((id) => children.set(id, []));
   for (const id of ids) {
-    if (id === "root") continue;
+    if (roots.includes(id)) continue;
     // 父節點被別人刪掉時，掛回中心，內容才不會消失
     const p = nodes[id].parent !== id && nodes[nodes[id].parent] ? nodes[id].parent : "root";
     parent.set(id, p);
@@ -18,7 +20,7 @@ export function buildTree(nodes) {
     depth.set(id, d);
     children.get(id).forEach((c) => walk(c, d + 1));
   };
-  walk("root", 0);
+  roots.forEach((id) => walk(id, 0));
   // 兩人同時互相搬移可能形成迴圈：從任一點剪開，掛回中心
   for (const id of ids.sort()) {
     if (depth.has(id)) continue;
@@ -29,13 +31,21 @@ export function buildTree(nodes) {
     walk(id, 1);
   }
   children.forEach((list) => list.sort(byOrder));
-  return { parent, children, depth };
+  return { parent, children, depth, roots };
 }
 
 export const sideOf = (nodes, tree, id) => {
   while (tree.depth.get(id) > 1) id = tree.parent.get(id);
   return nodes[id]?.side === "l" ? "l" : "r";
 };
+
+export function startOf(tree, id) {
+  while (tree.parent.has(id)) id = tree.parent.get(id);
+  return id;
+}
+// 節點所在那棵樹的生長方向：流程圖一律由上往下，其餘依版面設定
+export const kindOf = (nodes, tree, id, kind) => (nodes[startOf(tree, id)].type === "flow" ? "flow" : kind);
+export const isDown = (kind) => kind === "down" || kind === "flow";
 
 export function subtree(tree, id) {
   const out = [id];
@@ -45,31 +55,69 @@ export function subtree(tree, id) {
 
 // 分支顏色：自己的 → 祖先的 → 依第一層順序輪流
 export function colorOf(nodes, tree, id) {
+  if (nodes[startOf(tree, id)].type === "flow") return nodes[id].color ?? 0;
   for (;;) {
     if (nodes[id].color != null) return nodes[id].color;
     if (tree.depth.get(id) <= 1) break;
     id = tree.parent.get(id);
   }
-  return id === "root" ? 0 : tree.children.get("root").indexOf(id) % 8;
+  return tree.depth.get(id) ? tree.children.get(tree.parent.get(id)).indexOf(id) % 8 : 0;
 }
 
 export function visibleIds(nodes, tree) {
   const out = [];
   const walk = (id) => {
     out.push(id);
-    if (!nodes[id].collapsed || id === "root") tree.children.get(id).forEach(walk);
+    if (!nodes[id].collapsed || !tree.depth.get(id)) tree.children.get(id).forEach(walk);
   };
-  walk("root");
+  tree.roots.forEach(walk);
   return out;
+}
+
+// 起始點的位置以整張圖的原點為準，記錄自己的中心
+export const ORIGIN = { x: 0, y: 0, w: 0, h: 0 };
+const TREE_GAP = 40;
+// 把 box 沿單一方向移到不碰到 others 的最近位置，回傳位移
+export function clearShift(box, others, vertical) {
+  const [at, len] = vertical ? ["x", "w"] : ["y", "h"], near = TREE_GAP - 8; // 留誤差，避免取整後又被推開
+  const free = (v) => {
+    const b = { ...box, [at]: v };
+    return !others.some((o) => b.x < o.x + o.w + near && b.x + b.w + near > o.x && b.y < o.y + o.h + near && b.y + b.h + near > o.y);
+  };
+  const spots = [box[at], ...others.flatMap((o) => [o[at] + o[len] + TREE_GAP, o[at] - TREE_GAP - box[len]])].filter(free);
+  return spots.reduce((best, v) => (Math.abs(v - box[at]) < Math.abs(best) ? v - box[at] : best), Infinity);
+}
+export function boundsOf(boxes) {
+  const x = Math.min(...boxes.map((p) => p.x)), y = Math.min(...boxes.map((p) => p.y));
+  return { x, y, w: Math.max(...boxes.map((p) => p.x + p.w)) - x, h: Math.max(...boxes.map((p) => p.y + p.h)) - y };
 }
 
 // 自動排列：同一層對齊成欄（向下生長時對齊成列）。
 // size(id) → {w,h}；回傳各節點左上角座標，中心主題的中點為 (0,0)。
 // expand 為 true 時連收合的分支也一起計算。
-export function autoLayout(nodes, tree, size, kind, expand = false) {
+// 每個起始點自成一棵樹，互相重疊時後面的會讓開。
+// moving 是拖動中的起始點位置：不讓開別人；settle 為 true（放開）時才移到最近的空位。
+export function autoLayout(nodes, tree, size, kind, expand = false, moving = new Map(), settle = false) {
+  const all = new Map(), taken = [];
+  for (const id of [...tree.roots.filter((k) => !moving.has(k)), ...moving.keys()]) {
+    const own = kindOf(nodes, tree, id, kind);
+    const one = layoutTree(nodes, tree, size, own, expand, id), o = moving.get(id) || nodes[id].pos;
+    let dx = id !== "root" && o ? o.x : 0, dy = id !== "root" && o ? o.y : 0;
+    const box = boundsOf([...one.values()]);
+    box.x += dx; box.y += dy;
+    if (id !== "root" && (!moving.has(id) || settle)) {
+      const shift = clearShift(box, taken, isDown(own));
+      if (isDown(own)) { dx += shift; box.x += shift; } else { dy += shift; box.y += shift; }
+    }
+    taken.push(box);
+    one.forEach((p, k) => all.set(k, { ...p, x: p.x + dx, y: p.y + dy }));
+  }
+  return all;
+}
+function layoutTree(nodes, tree, size, kind, expand, root) {
   const pos = new Map();
-  const vertical = kind === "down";
-  const gap = vertical ? 24 : GAP_Y;
+  const vertical = isDown(kind), flow = kind === "flow";
+  const gap = flow ? 40 : vertical ? 24 : GAP_Y, step = flow ? 72 : GAP_X; // 流程圖要留位置給箭頭和文字
   const main = (id) => (vertical ? size(id).h : size(id).w);
   const cross = (id) => (vertical ? size(id).w : size(id).h);
   const kids = (id) => (nodes[id].collapsed && !expand ? [] : tree.children.get(id));
@@ -90,15 +138,15 @@ export function autoLayout(nodes, tree, size, kind, expand = false) {
         pos.set(id, vertical
           ? { x: mid - w / 2, y: edge, w, h }
           : { x: sign > 0 ? edge : -edge - w, y: mid - h / 2, w, h });
-        place(kids(id), edge + extent[level] + GAP_X, mid, level + 1);
+        place(kids(id), edge + extent[level] + step, mid, level + 1);
         c += spans.get(id) + gap;
       }
     };
-    place(list, main("root") / 2 + GAP_X, 0, 0);
+    place(list, main(root) / 2 + step, 0, 0);
   }
 
-  const r = size("root"), top = tree.children.get("root");
-  pos.set("root", { x: -r.w / 2, y: -r.h / 2, w: r.w, h: r.h });
+  const r = size(root), top = tree.children.get(root);
+  pos.set(root, { x: -r.w / 2, y: -r.h / 2, w: r.w, h: r.h });
   if (kind === "both") {
     arrange(top.filter((id) => nodes[id].side !== "l"), 1);
     arrange(top.filter((id) => nodes[id].side === "l"), -1);
@@ -112,7 +160,7 @@ export function autoLayout(nodes, tree, size, kind, expand = false) {
 export function toOffset(from, p, kind) {
   const y = p.y + p.h / 2 - from.y - from.h / 2;
   const dx = p.x + p.w / 2 - from.x - from.w / 2;
-  if (kind === "down") return { a: "c", x: dx, y };
+  if (isDown(kind)) return { a: "c", x: dx, y };
   return dx >= 0 ? { a: "l", x: p.x - from.x - from.w, y } : { a: "r", x: p.x + p.w - from.x, y };
 }
 export function fromOffset(from, o, { w, h }) {
