@@ -75,6 +75,7 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 .world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
 .world svg { position: absolute; overflow: visible; width: 1px; height: 1px; pointer-events: none; }
 .world path { fill: none; stroke: var(--c); stroke-width: 2; }
+.world path.rel { stroke-dasharray: 8 5; }
 .world .guide { stroke: #e0368c; stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
 .world path.d1 { stroke-width: 3.5; }
 .c0 { --c: var(--c0); } .c1 { --c: var(--c1); } .c2 { --c: var(--c2); } .c3 { --c: var(--c3); }
@@ -103,6 +104,7 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 .shape polygon { fill: var(--surface); stroke: var(--c); stroke-width: 2; stroke-miterlimit: 12; }
 .shape .ring { display: none; fill: none; stroke-width: 2.5; stroke-linejoin: round; }
 .node.flow:not(:hover):not(.selected) .fold.open { opacity: 0; }
+.node.list:not(:hover):not(.selected) .fold.open { opacity: 0; }
 .tag {
   position: absolute; left: 0; top: 0; padding: 0 6px; font-size: 13px; line-height: 20px; border-color: transparent;
   border-radius: 4px; background: var(--bg);
@@ -119,7 +121,15 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
   position: absolute; left: 0; top: 0; z-index: 4; width: 22px; height: 22px; padding: 0; border-radius: 50%;
   display: grid; place-items: center; font-size: 14px; line-height: 1; color: var(--accent); border-color: var(--accent);
 }
-.adder[hidden] { display: none; }
+.adder[hidden], .sizer[hidden] { display: none; }
+.sizer {
+  position: absolute; left: 0; top: 0; z-index: 5; width: 10px; height: 10px; border-radius: 2px;
+  background: var(--surface); border: 1.5px solid var(--accent); cursor: nwse-resize; touch-action: none;
+}
+.sizer.nesw { cursor: nesw-resize; }
+.sizer::after { content: ""; position: absolute; inset: -7px; }
+.world .node.sized { display: flex; align-items: center; justify-content: center; text-align: center; }
+.world .node.sized .text { max-width: 100%; min-width: 1.5em; }
 .adder:hover { background: var(--accent); color: var(--on-accent); }
 .node.editing { cursor: text; z-index: 3; }
 .node.editing .text { user-select: text; -webkit-user-select: text; }
@@ -150,11 +160,14 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 }
 
 .node.b .fold { top: auto; right: auto; bottom: -11px; left: 50%; transform: translateX(-50%); }
+.node.list .fold { bottom: -18px; }
 .node.b[data-drop="before"] { box-shadow: -6px 0 0 0 var(--accent); }
 .node.b[data-drop="after"] { box-shadow: 6px 0 0 0 var(--accent); }
+.node.list[data-drop="before"] { box-shadow: 0 -6px 0 0 var(--accent); }
+.node.list[data-drop="after"] { box-shadow: 0 6px 0 0 var(--accent); }
 
 .panel {
-  position: absolute; left: 14px; top: 74px; z-index: 5; width: 232px; max-height: calc(100% - 160px); overflow-y: auto;
+  position: absolute; left: 14px; top: 74px; z-index: 5; width: 232px; max-height: calc(100% - 202px); overflow-y: auto;
   background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0 14px;
 }
 .panel:not([open]) { width: auto; }
@@ -166,6 +179,8 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 .layouts, .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .panel button { padding: 7px 4px; font-size: 14px; }
 .panel > button { width: 100%; margin-bottom: 14px; }
+.layouts:not(.dirs) { grid-template-columns: repeat(3, 1fr); }
+.layouts:not(.dirs) button { padding: 7px 0; font-size: 13px; }
 .layouts button { display: grid; justify-items: center; gap: 3px; }
 .layouts svg { width: 40px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .panel button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }

@@ -77,6 +77,8 @@
             "to": {
               "$target": { ".validate": "newData.isString() && newData.val().length <= 40" }
             },
+            "w": { ".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 2000" },
+            "h": { ".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 2000" },
             "pos": {
               ".validate": "newData.hasChildren(['x', 'y', 'a'])",
               "x": { ".validate": "newData.isNumber() && newData.val() > -100000 && newData.val() < 100000" },
@@ -91,7 +93,7 @@
         "settings": {
           "$key": {
             ".write": "auth != null && root.child('maps/' + $mapId + '/members/' + auth.uid).exists()",
-            ".validate": "($key === 'layout' && (newData.val() === 'both' || newData.val() === 'right' || newData.val() === 'left' || newData.val() === 'down')) || ($key === 'mode' && (newData.val() === 'auto' || newData.val() === 'free')) || ($key === 'snap' && newData.isBoolean())"
+            ".validate": "($key === 'layout' && (newData.val() === 'both' || newData.val() === 'right' || newData.val() === 'left' || newData.val() === 'down' || newData.val() === 'org')) || ($key === 'mode' && (newData.val() === 'auto' || newData.val() === 'free')) || ($key === 'snap' && newData.isBoolean())"
           }
         },
 
