@@ -70,6 +70,12 @@
             "side": { ".validate": "newData.val() === 'l' || newData.val() === 'r'" },
             "color": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 8" },
             "collapsed": { ".validate": "newData.isBoolean()" },
+            "type": { ".validate": "newData.val() === 'flow'" },
+            "shape": { ".validate": "newData.val() === 'end' || newData.val() === 'step' || newData.val() === 'decide' || newData.val() === 'io'" },
+            "label": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "to": {
+              "$target": { ".validate": "newData.isString() && newData.val().length <= 40" }
+            },
             "pos": {
               ".validate": "newData.hasChildren(['x', 'y', 'a'])",
               "x": { ".validate": "newData.isNumber() && newData.val() > -100000 && newData.val() < 100000" },
