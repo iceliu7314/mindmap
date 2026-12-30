@@ -43,8 +43,15 @@ export function startOf(tree, id) {
   while (tree.parent.has(id)) id = tree.parent.get(id);
   return id;
 }
-// 節點所在那棵樹的生長方向：流程圖一律由上往下，其餘依版面設定
-export const kindOf = (nodes, tree, id, kind) => (nodes[startOf(tree, id)].type === "flow" ? "flow" : kind);
+// 節點所在那棵樹的生長方向：流程圖看起始點自己的設定（flow 向下、flowRight 向右），其餘依版面設定
+export function kindOf(nodes, tree, id, kind) {
+  const start = nodes[startOf(tree, id)];
+  return start.type !== "flow" ? kind : start.dir === "right" ? "flowRight" : "flow";
+}
+// 節點之間的距離：cross 為同層之間、main 為上下層之間。流程圖要留位置給箭頭和文字
+export const spacing = (kind) => ({
+  flow: { cross: 40, main: 72 }, flowRight: { cross: 30, main: 104 }, down: { cross: 24, main: GAP_X },
+}[kind] || { cross: GAP_Y, main: GAP_X });
 export const isDown = (kind) => kind === "down" || kind === "flow";
 
 export function subtree(tree, id) {
@@ -116,8 +123,7 @@ export function autoLayout(nodes, tree, size, kind, expand = false, moving = new
 }
 function layoutTree(nodes, tree, size, kind, expand, root) {
   const pos = new Map();
-  const vertical = isDown(kind), flow = kind === "flow";
-  const gap = flow ? 40 : vertical ? 24 : GAP_Y, step = flow ? 72 : GAP_X; // 流程圖要留位置給箭頭和文字
+  const vertical = isDown(kind), { cross: gap, main: step } = spacing(kind);
   const main = (id) => (vertical ? size(id).h : size(id).w);
   const cross = (id) => (vertical ? size(id).w : size(id).h);
   const kids = (id) => (nodes[id].collapsed && !expand ? [] : tree.children.get(id));

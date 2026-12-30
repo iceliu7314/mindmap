@@ -1,41 +1,63 @@
 // 流程圖：形狀與折線箭頭。
-// 起始點的 type 為 "flow" 時整棵樹是流程圖；shape 是形狀、label 是上游連過來那條線的文字、
+// 起始點的 type 為 "flow" 時整棵樹是流程圖，dir 為 "right" 時橫向；shape 是形狀、label 是上游連過來那條線的文字、
 // to 是額外的連線 { 目標節點: 文字 }，用來匯合或回到前面的步驟。
 export const SHAPES = { end: "開始／結束", step: "步驟", decide: "判斷", io: "資料" };
 // 100×100 方框內的頂點；沒列出的形狀直接用圓角方框
 export const POLYGONS = { decide: [[50, 0], [100, 50], [50, 100], [0, 50]], io: [[8, 0], [100, 0], [92, 100], [0, 100]] };
+// 換算成 w×h 的實際座標，並把每一邊往內縮 d（負值為往外），外框才能和矩形的邊框一樣粗、一樣貼齊外緣
+export function insetPolygon(points, w, h, d) {
+  const edges = points.map(([x, y], i) => {
+    const [x2, y2] = points[(i + 1) % points.length];
+    const ax = x * w / 100, ay = y * h / 100, dx = x2 * w / 100 - ax, dy = y2 * h / 100 - ay, len = Math.hypot(dx, dy) || 1;
+    return { x: ax - dy / len * d, y: ay + dx / len * d, dx, dy };
+  });
+  return edges.map((b, i) => {
+    const a = edges.at(i - 1), k = ((b.x - a.x) * b.dy - (b.y - a.y) * b.dx) / (a.dx * b.dy - a.dy * b.dx || 1);
+    return [a.x + a.dx * k, a.y + a.dy * k];
+  });
+}
 export const SHAPE_ICONS = {
   end: "M9 5h22a7 7 0 0 1 0 14H9A7 7 0 0 1 9 5z", step: "M5 5h30v14H5z", decide: "M20 2l15 10-15 10L5 12z", io: "M11 5h26l-8 14H3z",
 };
 export const shapeOf = (node, isStart) => (SHAPES[node.shape] ? node.shape : isStart ? "end" : "step");
 
-const arrow = (x, y, dx, dy) =>
-  ` M${x - dx * 8 - dy * 5},${y - dy * 8 - dx * 5} L${x},${y} L${x - dx * 8 + dy * 5},${y - dy * 8 + dx * 5}`;
-
 // from、p 是兩個節點的方框（slant 為平行四邊形側邊內縮量），boxes 是同一張流程圖的所有方框。
 // 回傳路徑（含箭頭）與文字的位置。lane 讓多條繞行的線錯開。
-export function flowPath(from, p, boxes, lane = 0) {
+// 橫向時把 x、y 對調，用同一套「往下」的算法，最後再對調回來。
+export function flowPath(from, p, boxes, lane = 0, across = false) {
+  if (across) {
+    const flip = (b) => ({ id: b.id, x: b.y, y: b.x, w: b.h, h: b.w, inset: b.slant || 0 });
+    from = flip(from); p = flip(p); boxes = boxes.map(flip);
+  }
   const mx = (b) => b.x + b.w / 2, my = (b) => b.y + b.h / 2;
-  const left = (b) => b.x + (b.slant || 0), right = (b) => b.x + b.w - (b.slant || 0);
+  const side = (b) => (across ? 0 : b.slant || 0), end = (b) => b.inset || 0;
+  const left = (b) => b.x + side(b), right = (b) => b.x + b.w - side(b);
   const blocked = (points) => points.slice(1).some(([x2, y2], i) => {
     const [x1, y1] = points[i];
     return boxes.some((b) => b.id !== from.id && b.id !== p.id && Math.min(x1, x2) < b.x + b.w + 4 && Math.max(x1, x2) > b.x - 4
       && Math.min(y1, y2) < b.y + b.h + 4 && Math.max(y1, y2) > b.y - 4);
   });
-  const line = (points) => points.map(([x, y], i) => `${i ? "L" : "M"}${x},${y}`).join(" ");
+  const at = ([x, y]) => (across ? `${y},${x}` : `${x},${y}`);
+  const line = (points) => points.map((q, i) => (i ? "L" : "M") + at(q)).join(" ");
+  // 箭頭指向 (dx, dy)
+  const finish = (points, dx, dy, x, y) => {
+    const [ex, ey] = points.at(-1);
+    const head = [[ex - dx * 8 - dy * 5, ey - dy * 8 - dx * 5], [ex, ey], [ex - dx * 8 + dy * 5, ey - dy * 8 + dx * 5]];
+    return { d: `${line(points)} ${line(head)}`, x: across ? y : x, y: across ? x : y };
+  };
 
-  // 往下：從底部連到頂部
-  const y1 = from.y + from.h, y2 = p.y;
+  // 順著方向：從尾端連到前端。橫向時文字也是橫的，要留比較長的一段
+  const y1 = from.y + from.h - end(from), y2 = p.y + end(p), tail = across ? 78 : 46;
   if (y2 - y1 >= 24) {
-    const turn = Math.max(y1 + 10, y2 - 46);
-    const points = Math.abs(mx(from) - mx(p)) < 1 ? [[mx(p), y1], [mx(p), y2]] : [[mx(from), y1], [mx(from), turn], [mx(p), turn], [mx(p), y2]];
-    if (!blocked(points)) return { d: line(points) + arrow(mx(p), y2, 0, 1), x: mx(p), y: Math.max(y2 - 27, (y1 + y2) / 2 - 4) };
+    const turn = Math.max(y1 + 10, y2 - tail), straight = Math.abs(mx(from) - mx(p)) < 1;
+    const points = straight ? [[mx(p), y1], [mx(p), y2]] : [[mx(from), y1], [mx(from), turn], [mx(p), turn], [mx(p), y2]];
+    if (!blocked(points)) return finish(points, 0, 1, mx(p), straight ? (y1 + y2) / 2 - 4 : (turn + y2) / 2 - 4);
   }
   // 並排：從側邊連到側邊
   const toRight = mx(p) > mx(from), sx = toRight ? right(from) : left(from), ex = toRight ? left(p) : right(p);
   if ((toRight ? ex - sx : sx - ex) >= 4 && from.y < p.y + p.h && p.y < from.y + from.h) {
     const mid = (sx + ex) / 2, points = [[sx, my(from)], [mid, my(from)], [mid, my(p)], [ex, my(p)]];
-    if (!blocked(points)) return { d: line(points) + arrow(ex, my(p), toRight ? 1 : -1, 0), x: mid, y: my(p) - 14 };
+    if (!blocked(points)) return finish(points, toRight ? 1 : -1, 0, mid, across ? my(p) : my(p) - 14);
   }
   // 其他（往回走或被擋住）：從外側繞過去，選比較近的一邊
   const top = Math.min(my(from), my(p)), bottom = Math.max(my(from), my(p));
@@ -44,5 +66,5 @@ export function flowPath(from, p, boxes, lane = 0) {
   const R = Math.max(...between.map((b) => b.x + b.w)) + gap, L = Math.min(...between.map((b) => b.x)) - gap;
   const useRight = R * 2 - right(from) - right(p) <= left(from) + left(p) - L * 2;
   const x = useRight ? R : L, a = useRight ? right(from) : left(from), b = useRight ? right(p) : left(p);
-  return { d: line([[a, my(from)], [x, my(from)], [x, my(p)], [b, my(p)]]) + arrow(b, my(p), useRight ? -1 : 1, 0), x, y: (my(from) + my(p)) / 2 };
+  return finish([[a, my(from)], [x, my(from)], [x, my(p)], [b, my(p)]], useRight ? -1 : 1, 0, x, (my(from) + my(p)) / 2);
 }

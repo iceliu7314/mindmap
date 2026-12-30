@@ -1,5 +1,5 @@
 // 把畫面上的心智圖重新畫到 canvas，再存成圖片或 PDF。全部在瀏覽器內完成，不上傳。
-import { POLYGONS } from "./flow.js";
+import { POLYGONS, insetPolygon } from "./flow.js";
 
 const MARGIN = 40, MAX_SIDE = 8192, MAX_AREA = 16e6; // 手機瀏覽器的 canvas 上限約 1,600 萬像素
 
@@ -75,7 +75,7 @@ export function drawMap({ pos, elements, links, tags, zoom }, background) {
     g.beginPath();
     const poly = has("s-decide") ? POLYGONS.decide : has("s-io") ? POLYGONS.io : null;
     if (poly) {
-      poly.forEach(([x, y]) => g.lineTo(p.x + p.w * x / 100, p.y + p.h * y / 100));
+      insetPolygon(poly, p.w, p.h, b / 2).forEach(([x, y]) => g.lineTo(p.x + x, p.y + y));
       g.closePath();
     } else g.roundRect(p.x + b / 2, p.y + b / 2, p.w - b, p.h - b, parseFloat(css.borderTopLeftRadius));
     g.fillStyle = start ? color("--ink") : solid ? c : color("--surface");
