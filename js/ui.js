@@ -62,3 +62,6 @@ export function avatar(uid, member) {
   } else a.textContent = [...member.name][0] || "?";
   return a;
 }
+
+// 手機與平板只能檢視：主要用手指操作的裝置，不看視窗寬度，電腦縮小視窗仍可編輯
+export const viewOnly = matchMedia("(pointer: coarse)").matches || /Android|iPhone|iPad|iPod/.test(navigator.userAgent);

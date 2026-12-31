@@ -1,7 +1,7 @@
 import { firebaseConfig } from "./firebase-config.js";
 import { createStore } from "./store.js";
 import { openEditor } from "./editor.js";
-import { avatar, confirmDialog, el, toast } from "./ui.js";
+import { avatar, confirmDialog, el, toast, viewOnly } from "./ui.js";
 
 const root = document.getElementById("app");
 let backend, store = null, cleanup = null;
@@ -47,21 +47,21 @@ function showHome() {
     el("header", {}, el("h1", {}, "我的心智圖"),
       avatar(store.user.uid, store.user),
       el("button", { class: "quiet", onclick: () => backend.signOut() }, "登出")),
-    el("div", { class: "actions" }, createBtn,
+    el("div", { class: "actions" }, !viewOnly && createBtn,
       el("form", { onsubmit: (e) => { e.preventDefault(); if (code.value.trim()) join(code.value); } },
         code, el("button", {}, "用邀請碼加入"))),
     list));
 
   cleanup = store.watchMaps((maps) => {
     if (!maps.length) {
-      return list.replaceChildren(el("p", { class: "muted" }, "還沒有心智圖。新增一張，或輸入別人給你的邀請碼。"));
+      return list.replaceChildren(el("p", { class: "muted" }, viewOnly ? "還沒有心智圖。請用電腦新增，或輸入別人給你的邀請碼。" : "還沒有心智圖。新增一張，或輸入別人給你的邀請碼。"));
     }
     list.replaceChildren(...maps.map((m) => {
       const mine = m.owner === store.user.uid;
       return el("article", {},
         el("a", { href: `#/m/${m.id}` }, m.title),
         el("small", {}, `${mine ? "我建立的" : "受邀編輯"}・${new Date(m.updatedAt).toLocaleString("zh-TW", { dateStyle: "medium", timeStyle: "short" })}`),
-        el("button", { class: "quiet danger", "aria-label": `${mine ? "刪除" : "退出"}「${m.title}」`, onclick: async () => {
+        !viewOnly && el("button", { class: "quiet danger", "aria-label": `${mine ? "刪除" : "退出"}「${m.title}」`, onclick: async () => {
           const ok = await confirmDialog(mine ? "刪除心智圖" : "退出心智圖",
             mine ? `「${m.title}」會從所有成員那裡永久刪除，無法復原。` : `你將無法再開啟「${m.title}」，除非再次受邀。`,
             mine ? "永久刪除" : "退出");

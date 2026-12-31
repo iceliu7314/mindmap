@@ -55,6 +55,9 @@ export const spacing = (kind) => ({
   org: { cross: 40, main: GAP_X }, orgList: { cross: 16, main: 20 },
 }[kind] || { cross: GAP_Y, main: GAP_X });
 export const isDown = (kind) => kind === "down" || kind === "flow" || kind === "org";
+// 流程圖裡從側邊長出的節點：dir 為 "right"（只有起始點的 dir 才是整張圖的方向），side 為 "l" 時在左側（橫向時為上方）
+export const isBeside = (nodes, tree, id) => tree.parent.has(id) && nodes[id].dir === "right" && nodes[startOf(tree, id)].type === "flow";
+export const BESIDE = 64; // 側邊節點與上一步的距離，留給箭頭和文字
 export const INDENT = 26; // 組織圖清單的左緣到上層中線的距離
 
 export function subtree(tree, id) {
@@ -156,7 +159,56 @@ function layoutTree(nodes, tree, size, kind, expand, root) {
 
   const r = size(root), top = tree.children.get(root);
   pos.set(root, { x: -r.w / 2, y: -r.h / 2, w: r.w, h: r.h });
-  if (kind === "org") {
+  if (kind === "flow" || kind === "flowRight") {
+    // 每一段記錄各層的左右邊界，側邊的節點才能緊鄰上一步又不壓到下方的步驟。g 是中線對齊的同一列
+    const shape = (id) => {
+      const half = cross(id) / 2, g = { h: main(id) }, out = { g, items: [{ id, c: 0, level: 0, g }], lo: [-half], hi: [half] };
+      const merge = (s, c, down) => {
+        s.items.forEach((i) => out.items.push({ ...i, c: i.c + c, level: i.level + down }));
+        s.lo.forEach((v, k) => {
+          out.lo[k + down] = Math.min(out.lo[k + down] ?? Infinity, v + c);
+          out.hi[k + down] = Math.max(out.hi[k + down] ?? -Infinity, s.hi[k] + c);
+        });
+      };
+      const list = kids(id), next = list.filter((k) => !isBeside(nodes, tree, k)).map(shape);
+      if (next.length) {
+        let c = 0, even = true;
+        const mids = next.map((s) => {
+          const l = -Math.min(...s.lo), r = Math.max(...s.hi), mid = c + l;
+          if (Math.abs(l - r) > 0.01) even = false;
+          c += l + r + gap;
+          return mid;
+        });
+        const center = even ? (c - gap) / 2 : (mids[0] + mids.at(-1)) / 2;
+        next.forEach((s, i) => merge(s, mids[i] - center, 1));
+      }
+      for (const sign of [1, -1]) {
+        // 同一側有好幾個時，後面的依序往下一層放
+        list.filter((k) => isBeside(nodes, tree, k) && (nodes[k].side === "l") === (sign < 0)).forEach((k, down) => {
+          const s = shape(k);
+          let c = half + BESIDE + (sign > 0 ? -s.lo[0] : s.hi[0]);
+          s.lo.forEach((v, i) => {
+            const edge = sign > 0 ? out.hi[i + down] : -(out.lo[i + down] ?? NaN);
+            if (edge > -Infinity) c = Math.max(c, edge + (i + down ? gap : BESIDE) + (sign > 0 ? -v : s.hi[i]));
+          });
+          if (!down) {
+            g.h = Math.max(g.h, s.g.h);
+            s.items.forEach((i) => { if (i.g === s.g) i.g = g; });
+          }
+          merge(s, sign * c, down);
+        });
+      }
+      return out;
+    };
+    const { g, items } = shape(root), extent = [];
+    for (const i of items) extent[i.level] = Math.max(extent[i.level] || 0, i.g.h);
+    const edges = [-g.h / 2];
+    extent.forEach((v, i) => edges.push(edges[i] + v + step));
+    for (const { id, c, level, g } of items) {
+      const { w, h } = size(id), m = edges[level] + g.h / 2;
+      pos.set(id, vertical ? { x: c - w / 2, y: m - h / 2, w, h } : { x: m - w / 2, y: c - h / 2, w, h });
+    }
+  } else if (kind === "org") {
     // 清單由上往下排，每一項的下層接在它下面再往右縮排；回傳這一段的右緣與下緣
     const list = (id, x, y) => {
       const { w, h } = size(id), { cross: row, main: first } = spacing("orgList");
@@ -225,6 +277,18 @@ export function relationPath(from, p) {
   }
   const tip = `M${x2},${y2} l${-dir * 7},-4.5 M${x2},${y2} l${-dir * 7},4.5`;
   return { d: `M${x1},${y1} C${c1},${y1} ${c2},${y2} ${x2},${y2} ${tip}`, x: (x1 + x2 + 3 * (c1 + c2)) / 8, y: (y1 + y2) / 2 };
+}
+
+// 心智圖的線從節點 p 的哪一邊進來，判斷方式和 orgPath、linkPath 相同
+export function entrySide(from, p, vertical, list) {
+  const mx = p.x + p.w / 2, fx = from.x + from.w / 2, bottom = from.y + from.h;
+  if (list && p.y + p.h / 2 > bottom + 4) {
+    if (p.x >= fx + 6) return "left";
+    if (p.x + p.w <= fx - 6) return "right";
+  }
+  const apartX = p.x >= from.x + from.w || p.x + p.w <= from.x, apartY = p.y >= bottom || p.y + p.h <= from.y;
+  if (apartY && (vertical || list || !apartX)) return p.y > from.y ? "up" : "down";
+  return mx >= fx ? "left" : "right";
 }
 
 // 兩個方塊之間的連線

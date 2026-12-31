@@ -23,8 +23,9 @@ export const shapeOf = (node, isStart) => (SHAPES[node.shape] ? node.shape : isS
 
 // from、p 是兩個節點的方框（slant 為平行四邊形側邊內縮量），boxes 是同一張流程圖的所有方框。
 // 回傳路徑（含箭頭）、文字的位置，以及箭頭從目標的哪一邊進入（into）。lane 讓多條繞行的線錯開。
+// beside 為 true 時優先從側邊接出（從側邊新增的節點）。
 // 橫向時把 x、y 對調，用同一套「往下」的算法，最後再對調回來。
-export function flowPath(from, p, boxes, lane = 0, across = false) {
+export function flowPath(from, p, boxes, lane = 0, across = false, beside = false) {
   if (across) {
     const flip = (b) => ({ id: b.id, x: b.y, y: b.x, w: b.h, h: b.w, inset: b.slant || 0 });
     from = flip(from); p = flip(p); boxes = boxes.map(flip);
@@ -47,6 +48,24 @@ export function flowPath(from, p, boxes, lane = 0, across = false) {
     return { d: `${line(points)} ${line(head)}`, x: across ? y : x, y: across ? x : y, into: ax > 0 ? "left" : ax < 0 ? "right" : ay > 0 ? "up" : "down" };
   };
 
+  // 並排：從側邊連到側邊
+  const sideways = (loose) => {
+    const toRight = mx(p) > mx(from), sx = toRight ? right(from) : left(from), ex = toRight ? left(p) : right(p);
+    if ((toRight ? ex - sx : sx - ex) < (loose ? 20 : 4) || (!loose && (from.y >= p.y + p.h || p.y >= from.y + from.h))) return null;
+    // 中間轉折被擋住時，改在離開 from 不遠處轉折
+    const near = sx + (toRight ? 22 : -22);
+    for (const turn of loose ? [(sx + ex) / 2, near] : [(sx + ex) / 2]) {
+      const points = [[sx, my(from)], [turn, my(from)], [turn, my(p)], [ex, my(p)]];
+      // 有高低差時文字放在靠近目標的那一段
+      const x = Math.abs(my(from) - my(p)) < 1 ? turn : (turn + ex) / 2;
+      if (!blocked(points)) return finish(points, toRight ? 1 : -1, 0, x, across ? my(p) : my(p) - 14);
+    }
+    // 旁邊也有東西時，從側邊出來、繞到目標的前端
+    const y2 = p.y + end(p), turn = y2 - (across ? 78 : 46), points = [[sx, my(from)], [near, my(from)], [near, turn], [mx(p), turn], [mx(p), y2]];
+    return loose && turn > my(from) && !blocked(points) ? finish(points, 0, 1, mx(p), (turn + y2) / 2 - 4) : null;
+  };
+  const first = beside && sideways(true);
+  if (first) return first;
   // 順著方向：從尾端連到前端。橫向時文字也是橫的，要留比較長的一段
   const y1 = from.y + from.h - end(from), y2 = p.y + end(p), tail = across ? 78 : 46;
   if (y2 - y1 >= 24) {
@@ -54,12 +73,8 @@ export function flowPath(from, p, boxes, lane = 0, across = false) {
     const points = straight ? [[mx(p), y1], [mx(p), y2]] : [[mx(from), y1], [mx(from), turn], [mx(p), turn], [mx(p), y2]];
     if (!blocked(points)) return finish(points, 0, 1, mx(p), straight ? (y1 + y2) / 2 - 4 : (turn + y2) / 2 - 4);
   }
-  // 並排：從側邊連到側邊
-  const toRight = mx(p) > mx(from), sx = toRight ? right(from) : left(from), ex = toRight ? left(p) : right(p);
-  if ((toRight ? ex - sx : sx - ex) >= 4 && from.y < p.y + p.h && p.y < from.y + from.h) {
-    const mid = (sx + ex) / 2, points = [[sx, my(from)], [mid, my(from)], [mid, my(p)], [ex, my(p)]];
-    if (!blocked(points)) return finish(points, toRight ? 1 : -1, 0, mid, across ? my(p) : my(p) - 14);
-  }
+  const level = sideways(false);
+  if (level) return level;
   // 其他（往回走或被擋住）：從外側繞過去，選比較近的一邊
   const top = Math.min(my(from), my(p)), bottom = Math.max(my(from), my(p));
   const between = boxes.filter((b) => b.y - 8 < bottom && b.y + b.h + 8 > top).concat(from, p);
