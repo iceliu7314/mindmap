@@ -44,7 +44,7 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 .home header { display: flex; align-items: center; gap: 10px; }
 .home h1 { font-size: 28px; margin: 0 auto 0 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 28px 0; }
-.actions form { display: flex; gap: 8px; flex: 1; max-width: 400px; }
+.actions form { display: flex; gap: 8px; flex: 1; min-width: 0; max-width: 400px; }
 .actions input { flex: 1; }
 .maps article { display: flex; align-items: center; gap: 14px; border-top: 1px solid var(--line); padding: 12px 0; }
 .maps a { flex: 1; min-width: 0; color: inherit; font-size: 18px; text-decoration: none; overflow-wrap: anywhere; }
@@ -121,6 +121,7 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
   position: absolute; left: 0; top: 0; z-index: 4; width: 22px; height: 22px; padding: 0; border-radius: 50%;
   display: grid; place-items: center; font-size: 14px; line-height: 1; color: var(--accent); border-color: var(--accent);
 }
+.adder.small { width: 18px; height: 18px; font-size: 11px; }
 .adder[hidden], .sizer[hidden] { display: none; }
 .sizer {
   position: absolute; left: 0; top: 0; z-index: 5; width: 10px; height: 10px; border-radius: 2px;
@@ -207,7 +208,15 @@ input { background: var(--surface); border: 1px solid var(--line); border-radius
 .toolbar .swatch { width: 22px; height: 22px; padding: 0; border-radius: 50%; background: var(--c); flex: none; }
 .toolbar .swatch:hover:not(:disabled) { background: var(--c); }
 .swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink); }
-@media (max-width: 900px) { .zoom { bottom: auto; top: 66px; } .panel { top: 66px; } }
+.view-note {
+  position: absolute; left: 14px; bottom: 14px; margin: 0; padding: 6px 12px; font-size: 13px; color: var(--muted); pointer-events: none;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+}
+.viewing .node { cursor: inherit; }
+.viewing .tag { pointer-events: none; }
+.viewing .node .fold.open { opacity: 1 !important; }
+.viewing .fold::after { content: ""; position: absolute; inset: -4px; }
+@media (max-width: 900px) { .editor:not(.viewing) .zoom { bottom: auto; top: 66px; } .panel { top: 66px; } }
 @media (max-width: 560px) {
   .maps article { flex-wrap: wrap; gap: 4px 12px; }
   .maps a { flex-basis: 100%; }
