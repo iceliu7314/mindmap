@@ -3,7 +3,7 @@ import {
   BESIDE, INDENT, entrySide, isBeside, isDown, kindOf, orgPath, relationPath, spacing, startOf,
 } from "./tree.js";
 import { exportMap } from "./export.js";
-import { POLYGONS, SHAPES, SHAPE_ICONS, flowPath, insetPolygon, shapeOf } from "./flow.js";
+import { POLYGONS, SHAPES, SHAPE_ICONS, flowPath, insetPolygon, shapeOf, usualTurn } from "./flow.js";
 import { isDenied, newId, showCode } from "./store.js";
 import { avatar, confirmDialog, copy, el, openDialog, toast, userColor, viewOnly } from "./ui.js";
 
@@ -30,8 +30,9 @@ export function openEditor(root, store, mapId, goHome) {
   const statusText = el("span", { class: "status", role: "status" });
   const people = el("div", { class: "people" });
   const svg = document.createElementNS(SVG, "svg");
-  const world = el("div", { class: "world" }, svg);
-  let hovered = null, addTo = null, sizing = null;
+  const grips = el("div", {}), gripOf = new Map(), lines = new Map(); // 流程圖線上可拖動的那一段
+  const world = el("div", { class: "world" }, svg, grips);
+  let hovered = null, addTo = null, sizing = null, bending = null;
   const entries = new Map(); // 流程圖每個方塊有箭頭進來的邊
   const sizers = el("div", { hidden: true }, ...[[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => {
     const b = el("div", { class: `sizer ${x * y > 0 ? "nwse" : "nesw"}`, title: "拖動調整大小，連按兩下恢復自動大小", "data-x": x, "data-y": y,
@@ -434,6 +435,7 @@ export function openEditor(root, store, mapId, goHome) {
     const start = startOf(tree, selected), patch = { [`${start}/dir`]: dir === "right" ? "right" : null };
     const moved = subtree(tree, start).slice(1).filter((id) => nodes[id].pos);
     for (const id of moved) patch[`${id}/pos`] = null;
+    for (const id of subtree(tree, start)) if (nodes[id].bends) patch[`${id}/bends`] = null; // 線也回到自動位置
     wantFit = true;
     wantRoom = start;
     commit(patch);
@@ -584,7 +586,9 @@ export function openEditor(root, store, mapId, goHome) {
       dialog.close();
       const rest = { ...nodes[id]?.to };
       delete rest[to];
-      if (nodes[id]) commit({ [`${id}/to`]: Object.keys(rest).length ? rest : null });
+      const bends = { ...nodes[id]?.bends };
+      delete bends[to];
+      if (nodes[id]) commit({ [`${id}/to`]: Object.keys(rest).length ? rest : null, ...(nodes[id].bends && { [`${id}/bends`]: Object.keys(bends).length ? bends : null }) });
       canvas.focus();
     };
     const dialog = openDialog(title,
@@ -773,6 +777,16 @@ export function openEditor(root, store, mapId, goHome) {
       if (!flows.has(start)) flows.set(start, new Map());
       flows.get(start).set(id, { ...p, id, slant: shapeOf(nodes[id], isStart(id)) === "io" ? p.w * 0.04 : 0 });
     }
+    // 同一個步驟分出去、轉折位置相近的線併成一條
+    const turns = new Map();
+    lines.clear();
+    for (const boxes of flows.values()) for (const [id, from] of boxes) {
+      const across = kindOf(nodes, tree, id) === "flowRight";
+      const list = tree.children.get(id).filter((k) => boxes.has(k) && !isBeside(nodes, tree, k) && !bendOf(k))
+        .map((k) => [k, usualTurn(from, boxes.get(k), across)]).filter(([, v]) => v != null).sort((a, b) => a[1] - b[1]);
+      let first = -Infinity;
+      for (const [k, v] of list) { if (v - first > 24) first = v; turns.set(k, first); }
+    }
     const drawTag = (r, text, key, onclick) => {
       if (!tags.has(key)) tags.set(key, world.appendChild(el("button", { class: "tag", tabindex: "-1", onclick })));
       const tag = tags.get(key);
@@ -783,7 +797,9 @@ export function openEditor(root, store, mapId, goHome) {
       tag.style.transform = `translate(${r.x}px, ${r.y}px) translate(-50%, -50%)`;
     };
     const drawFlow = (path, from, to, boxes, lane, text, key, onclick) => {
-      const r = flowPath(boxes.get(from), boxes.get(to), [...boxes.values()], lane, kindOf(nodes, tree, from) === "flowRight", !key.includes(">") && isBeside(nodes, tree, to));
+      const r = flowPath(boxes.get(from), boxes.get(to), [...boxes.values()], lane, kindOf(nodes, tree, from) === "flowRight",
+        { bend: bendOf(key), ...(!key.includes(">") && { beside: isBeside(nodes, tree, to), turn: turns.get(to) }) });
+      if (r.bend) lines.set(key, { ...r.bend, from, to });
       if (!entries.has(to)) entries.set(to, new Set());
       entries.get(to).add(r.into);
       path.setAttribute("d", r.d);
@@ -834,7 +850,103 @@ export function openEditor(root, store, mapId, goHome) {
     }
     for (const [key, path] of links) if (key.includes(">") && !usedLinks.has(key)) { path.remove(); links.delete(key); }
     for (const [key, tag] of tags) if (!usedTags.has(key)) { tag.remove(); tags.delete(key); }
+    drawGrips();
     showSizers();
+  }
+  // ── 調整流程圖連線的位置 ─────────────────────────────────
+  // 位置存在 bends：in 是上一步連過來的線，其他鍵是額外連線的目標
+  const bendSlot = (key) => (key.includes(">") ? key.split(">") : [key, "in"]);
+  function bendOf(key) {
+    if (bending?.values.has(key)) return bending.values.get(key);
+    const [id, slot] = bendSlot(key);
+    return nodes[id]?.bends?.[slot];
+  }
+  function drawGrips() {
+    if (viewOnly) return;
+    for (const [key, r] of lines) {
+      if (!gripOf.has(key)) {
+        const g = el("div", { class: "grip", title: "拖動調整線的位置，靠近其他線會合併；連按兩下恢復自動",
+          onpointerdown: (e) => startBend(e, key, g), onpointermove: moveBend,
+          onpointerup: (e) => endBend(e, true), onpointercancel: (e) => endBend(e, false),
+          onpointerenter: () => { if (!bending && lines.has(key)) merged(key).forEach((k) => gripOf.get(k)?.classList.add("near")); },
+          onpointerleave: () => gripOf.forEach((g) => g.classList.remove("near")),
+          ondblclick: (e) => { e.stopPropagation(); resetBend(key); } });
+        gripOf.set(key, grips.appendChild(g));
+      }
+      const g = gripOf.get(key), wide = 14 * adderSize(), flat = r.axis === "y";
+      const x = Math.min(r.p1.x, r.p2.x), y = Math.min(r.p1.y, r.p2.y), w = Math.abs(r.p1.x - r.p2.x), h = Math.abs(r.p1.y - r.p2.y);
+      g.hidden = Math.max(w, h) < 8;
+      g.classList.toggle("flat", flat);
+      g.style.transform = flat ? `translate(${x}px, ${y - wide / 2}px)` : `translate(${x - wide / 2}px, ${y}px)`;
+      g.style.width = `${flat ? w : wide}px`;
+      g.style.height = `${flat ? wide : h}px`;
+    }
+    for (const [key, g] of gripOf) if (!lines.has(key)) { g.remove(); gripOf.delete(key); }
+  }
+  // 從同一個步驟出來、已經併在一起的線一起移動
+  const merged = (key) => {
+    const r = lines.get(key);
+    return key.includes(">") ? [key] : [...lines].filter(([k, o]) => !k.includes(">") && o.from === r.from && o.kind === r.kind && Math.abs(o.at - r.at) < 0.6).map(([k]) => k);
+  };
+  function startBend(e, key, grip) {
+    if (e.button || bending || linking || selectMode || e.shiftKey || e.ctrlKey || e.metaKey || !lines.has(key)) return;
+    e.preventDefault(); e.stopPropagation();
+    if (editing) finishEdit(true);
+    showAdders(null);
+    grip.setPointerCapture(e.pointerId);
+    // 按住 Alt 只移動一條；併在一起時以選取的那一格為準
+    const all = merged(key), keys = e.altKey ? [all.includes(selected) ? selected : key] : all;
+    bending = { pointer: e.pointerId, x: e.clientX, y: e.clientY, keys, line: lines.get(key), values: new Map(), moved: false };
+    grip.classList.add("active");
+    bending.grip = grip;
+  }
+  function moveBend(e) {
+    const b = bending;
+    if (b?.pointer !== e.pointerId) return;
+    const { axis, kind, base } = b.line, delta = axis === "y" ? e.clientY - b.y : e.clientX - b.x;
+    if (!b.moved && Math.abs(delta) < 3) return;
+    b.moved = true;
+    let at = b.line.at + delta / view.k, near = 9 / view.k;
+    const want = at;
+    // 靠近其他同方向的線時貼上去，看起來就是一條
+    const along = axis === "y" ? "x" : "y", span = (r) => [Math.min(r.p1[along], r.p2[along]) - 60, Math.max(r.p1[along], r.p2[along])], [lo, hi] = span(b.line);
+    const close = (r) => { const [l, h] = span(r); return l < hi && lo < h; }; // 離得太遠、接不起來的線不吸附
+    for (const [k, r] of lines) if (!b.keys.includes(k) && r.axis === axis && close(r) && Math.abs(r.at - want) < near) { near = Math.abs(r.at - want); at = r.at; }
+    const value = `${kind}:${Math.round((at - base) * 10) / 10}`;
+    const move = (v) => { b.values = new Map(b.keys.filter((k) => lines.has(k)).map((k) => [k, v])); place(); };
+    move(value);
+    // 每條線能拖到的範圍不同，以最先到底的那條為準，合併的線才不會分開
+    const drawn = [...b.values.keys()].map((k) => lines.get(k)).filter((r) => r?.kind === kind).map((r) => r.at);
+    const stop = drawn.reduce((best, v) => (Math.abs(v - b.line.at) < Math.abs(best - b.line.at) ? v : best), drawn[0]);
+    if (drawn.some((v) => Math.abs(v - stop) > 0.1)) move(`${kind}:${Math.round((stop - base) * 10) / 10}`);
+  }
+  function endBend(e, save) {
+    const b = bending;
+    if (b?.pointer !== e.pointerId) return;
+    b.grip.classList.remove("active");
+    // 存實際畫出來的位置，拖過頭的部分不算
+    const drawn = new Map([...b.values.keys()].filter((k) => lines.has(k)).map((k) => { const r = lines.get(k); return [k, `${r.kind}:${Math.round((r.at - r.base) * 10) / 10}`]; }));
+    bending = null;
+    if (save && b.moved) commitBends(drawn);
+    place();
+    canvas.focus({ preventScroll: true });
+  }
+  function commitBends(values) {
+    const patch = {};
+    for (const [key, value] of values) {
+      const [id, slot] = bendSlot(key);
+      if (!nodes[id]) continue;
+      const next = { ...(patch[`${id}/bends`] || nodes[id].bends), [slot]: value };
+      if (!value) delete next[slot];
+      patch[`${id}/bends`] = Object.keys(next).length ? next : null;
+    }
+    if (Object.keys(patch).length) commit(patch);
+  }
+  function resetBend(key) {
+    const keys = lines.has(key) ? merged(key).filter((k) => bendOf(k)) : [];
+    if (!keys.length) return;
+    commitBends(new Map(keys.map((k) => [k, null])));
+    toast("已恢復自動位置。");
   }
   // 選取單一節點時，角落出現調整大小的控點。節點會往哪邊長，由它固定在哪一邊決定
   function growth(id) {
@@ -962,7 +1074,7 @@ export function openEditor(root, store, mapId, goHome) {
     b.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) scale(${s})`;
   }
   function hoverAt(e) {
-    if (e.pointerType === "touch" || e.buttons || !tree || !pos || e.target.closest?.(".adder, .sizer")) return;
+    if (e.pointerType === "touch" || e.buttons || !tree || !pos || e.target.closest?.(".adder, .sizer") || bending) return;
     const over = e.target.closest?.(".node")?.dataset.id;
     if (over) { if (over !== hovered) showAdders(over); return; }
     const at = toWorld(e.clientX, e.clientY), reach = 22 * adderSize() + 14;
@@ -1363,6 +1475,7 @@ export function openEditor(root, store, mapId, goHome) {
       if (spot || nodes[id].pos) patch[`${id}/pos`] = spot;
       patch[`${id}/parent`] = parent;
       if (nodes[id].dir) patch[`${id}/dir`] = null;
+      if (nodes[id].bends?.in) patch[`${id}/bends`] = null;
       // 換到另一種圖時，分支內的手動位置改回自動排列
       if (isFlow(id) !== isFlow(parent)) for (const k of subtree(tree, id).slice(1)) if (nodes[k].pos) patch[`${k}/pos`] = null;
       patch[`${id}/order`] = orders[i];
@@ -1493,7 +1606,7 @@ export function openEditor(root, store, mapId, goHome) {
     const keys = [["Tab", "新增子節點"], ["Enter", "新增同層節點"], ["F2／連按兩下", "編輯文字"],
       ["Shift + Enter", "編輯時換行"], ["Esc", "取消編輯"], ["連按兩下空白處", "新增起始點"], ["Delete", "刪除節點與其分支"], ["空白鍵", "收合或展開"],
       ["方向鍵", "移動選取"], ["Ctrl + Z／Y", "復原／重做"], ["拖曳節點", "依左上「版面設定」移動或換分支"],
-      ["Ctrl + 滾輪", "縮放"], ["拖曳空白處／按住中鍵拖曳", "移動畫面"],
+      ["拖曳流程圖的線", "調整線的位置；連按兩下恢復，按住 Alt 只移動一條"], ["Ctrl + 滾輪", "縮放"], ["拖曳空白處／按住中鍵拖曳", "移動畫面"],
       ["Shift + 拖曳空白處", "框選多個節點，再拖其中一個可一起移動"], ["Ctrl + 點節點", "加入或移出選取"], ["Ctrl + A", "全選"]];
     openDialog("快速鍵", el("dl", { class: "keys" }, ...keys.flatMap(([k, d]) => [el("dt", {}, k), el("dd", {}, d)])));
   }
