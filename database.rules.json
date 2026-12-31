@@ -77,6 +77,9 @@
             "to": {
               "$target": { ".validate": "newData.isString() && newData.val().length <= 40" }
             },
+            "bends": {
+              "$target": { ".validate": "newData.isString() && newData.val().matches(/^[vhto]:-?[0-9]{1,5}([.][0-9])?$/)" }
+            },
             "w": { ".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 2000" },
             "h": { ".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 2000" },
             "pos": {
